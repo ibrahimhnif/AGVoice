@@ -72,4 +72,12 @@ final class ConversationEvaluatorTests: XCTestCase {
         XCTAssertEqual(ConversationDecisionParser.parseOneTokenDecision("hold"), .hold)
         XCTAssertEqual(ConversationDecisionParser.parseOneTokenDecision("IGNORE"), .ignore)
     }
+
+    func testThinkingConfigMatchesOfficialGeminiModelSupport() {
+        XCTAssertEqual(ConversationEvaluator.thinkingConfig(for: "gemini-3.5-flash-lite")?["thinkingLevel"] as? String, "MINIMAL")
+        XCTAssertEqual(ConversationEvaluator.thinkingConfig(for: "gemini-3.6-flash")?["thinkingLevel"] as? String, "MINIMAL")
+        XCTAssertEqual(ConversationEvaluator.thinkingConfig(for: "gemini-3.8-flash")?["thinkingLevel"] as? String, "LOW")
+        XCTAssertEqual(ConversationEvaluator.thinkingConfig(for: "gemini-4-hydrogen")?["thinkingLevel"] as? String, "LOW")
+        XCTAssertEqual(ConversationEvaluator.thinkingConfig(for: "gemini-2.5-flash")?["thinkingBudget"] as? Int, 0)
+    }
 }

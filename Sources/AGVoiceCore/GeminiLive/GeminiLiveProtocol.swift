@@ -257,15 +257,17 @@ public enum GeminiLiveProtocol {
     private static func cleanupPriorityScore(_ id: String) -> Int {
         let lower = id.lowercased()
         var score = 0
-        if lower.contains("gemini-4") { score += 70 }
-        else if lower.contains("gemini-3.8") { score += 65 }
-        else if lower.contains("gemini-3.7") { score += 60 }
-        else if lower.contains("gemini-3") { score += 55 }
+        // Prioritize ultra-low-latency flash-lite models that support `minimal` thinking
+        if lower.contains("3.5-flash-lite") { score += 120 }
+        else if lower.contains("3.1-flash-lite") { score += 110 }
+        else if lower.contains("flash-lite") { score += 100 }
+        else if lower.contains("3.6-flash") { score += 90 }
+        else if lower.contains("3.8-flash") { score += 80 }
+        else if lower.contains("gemini-4") { score += 70 }
+        else if lower.contains("gemini-3") { score += 60 }
         else if lower.contains("gemini-2.5") { score += 40 }
-        else if lower.contains("gemini-2.0") { score += 25 }
-        if lower.contains("flash") { score += 25 }
-        if lower.contains("hydrogen") || lower.contains("lite") { score += 15 }
-        if lower.contains("pro") { score -= 10 }
+        if lower.contains("flash") { score += 15 }
+        if lower.contains("pro") { score -= 20 }
         if lower.contains("preview") || lower.contains("exp") { score -= 5 }
         return score
     }

@@ -353,7 +353,7 @@ public actor ConversationEvaluator {
                     prompt: prompt,
                     modelId: initialModel,
                     apiKey: trimmedKey,
-                    maxOutputTokens: 8,
+                    maxOutputTokens: 64,
                     jsonOutput: false
                 )
                 let decision = ConversationDecisionParser.parseOneTokenDecision(raw)
@@ -368,7 +368,7 @@ public actor ConversationEvaluator {
                     prompt: prompt,
                     modelId: fallback,
                     apiKey: trimmedKey,
-                    maxOutputTokens: 8,
+                    maxOutputTokens: 64,
                     jsonOutput: false
                 )
                 let decision = ConversationDecisionParser.parseOneTokenDecision(raw)
@@ -410,10 +410,20 @@ public actor ConversationEvaluator {
         }
     }
 
-    private func thinkingConfig(for modelId: String) -> [String: Any]? {
+    public static func thinkingConfig(for modelId: String) -> [String: Any]? {
         let lower = modelId.lowercased()
-        if lower.contains("gemini-3") || lower.contains("gemini-4") {
+        // Per official Gemini Thinking docs (aistudio.google.com/docs/thinking):
+        // - `minimal` is supported on flash-lite (3.5 / 3.1), 3.6-flash, and 3-flash-preview.
+        // - `gemini-3.8-flash` and Gemini 4 models support `low` as their lowest level (NOT `minimal`).
+        if lower.contains("3.5-flash-lite") || lower.contains("3.1-flash-lite")
+            || lower.contains("3.6-flash") || lower.contains("3-flash-preview") {
             return ["thinkingLevel": "MINIMAL"]
+        }
+        if lower.contains("gemini-3") || lower.contains("gemini-4") {
+            return ["thinkingLevel": "LOW"]
+        }
+        if lower.contains("gemini-2.5-flash-lite") {
+            return ["thinkingLevel": "LOW"]
         }
         if lower.contains("gemini-2.5") {
             return ["thinkingBudget": 0]
@@ -445,7 +455,7 @@ public actor ConversationEvaluator {
         if jsonOutput {
             genConfig["responseMimeType"] = "application/json"
         }
-        if includeThinkingConfig, let tc = thinkingConfig(for: cleanModel) {
+        if includeThinkingConfig, let tc = Self.thinkingConfig(for: cleanModel) {
             genConfig["thinkingConfig"] = tc
         }
 
@@ -504,7 +514,8 @@ public actor ConversationEvaluator {
         mode: TranscriptionMode,
         modelId: String,
         customVocabulary: String,
-        apiKey: String
+        apiKey: String,
+        includeThinkingConfig: Bool = true
     ) async throws -> ConversationEvaluationResult {
         let cleanModel = GeminiLiveProtocol.stripModelsPrefix(modelId)
         var components = URLComponents(
@@ -525,7 +536,7 @@ public actor ConversationEvaluator {
             "temperature": 0.1,
             "responseMimeType": "application/json"
         ]
-        if let tc = thinkingConfig(for: cleanModel) {
+        if includeThinkingConfig, let tc = Self.thinkingConfig(for: cleanModel) {
             genConfig["thinkingConfig"] = tc
         }
 
@@ -558,6 +569,17 @@ public actor ConversationEvaluator {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw GeminiLiveError.connectionFailed("Invalid HTTP response")
+        }
+        if http.statusCode == 400 && includeThinkingConfig {
+            return try await callGeminiAudioGenerateContent(
+                wavData: wavData,
+                existingDraft: existingDraft,
+                mode: mode,
+                modelId: cleanModel,
+                customVocabulary: customVocabulary,
+                apiKey: apiKey,
+                includeThinkingConfig: false
+            )
         }
         guard (200..<300).contains(http.statusCode) else {
             let cleanErr = extractErrorMessage(from: data) ?? "Model \(cleanModel) error"
