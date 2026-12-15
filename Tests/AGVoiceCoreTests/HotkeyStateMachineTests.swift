@@ -52,6 +52,16 @@ final class HotkeyStateMachineTests: XCTestCase {
         XCTAssertFalse(sm.isRecording)
     }
 
+    func testDoubleTapDisabledStopsDictationInsteadOfTogglingConversation() {
+        var sm = HotkeyStateMachine(holdThresholdSeconds: 0.30, doubleTapWindowSeconds: 0.48, doubleTapEnabled: false)
+        let t0 = Date(timeIntervalSince1970: 2600)
+
+        XCTAssertEqual(sm.handle(.shortcutDown(t0)), .startRecording)
+        XCTAssertEqual(sm.handle(.shortcutUp(t0.addingTimeInterval(0.08))), .none)
+        XCTAssertEqual(sm.handle(.shortcutDown(t0.addingTimeInterval(0.20))), .stopAndTranscribe)
+        XCTAssertEqual(sm.state, .idle)
+    }
+
     func testEscapeCancelsBothPressingAndToggleModes() {
         var sm = HotkeyStateMachine(holdThresholdSeconds: 0.30)
         let t0 = Date(timeIntervalSince1970: 3000)

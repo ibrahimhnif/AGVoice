@@ -330,12 +330,17 @@ public actor ConversationEvaluator {
         )
 
         // Tier 1: 0ms local fast-path (no network call at all!)
+        let scrubbedNew = DisfluencyScrubber.clean(newTranscript, mode: mode)
         if let instant = ConversationFastPath.evaluate(
-            newTranscript: newTranscript,
+            newTranscript: scrubbedNew,
             existingDraft: existingDraft,
             mode: mode
         ) {
-            return (instant, initialModel)
+            let cleanedResult = ConversationEvaluationResult(
+                transcript: DisfluencyScrubber.clean(instant.transcript, mode: mode),
+                decision: instant.decision
+            )
+            return (cleanedResult, initialModel)
         }
 
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -343,7 +348,10 @@ public actor ConversationEvaluator {
             throw GeminiLiveError.missingAPIKey
         }
 
-        let combined = ConversationFastPath.merge(existingDraft: existingDraft, newTranscript: newTranscript)
+        let combined = DisfluencyScrubber.clean(
+            ConversationFastPath.merge(existingDraft: existingDraft, newTranscript: scrubbedNew),
+            mode: mode
+        )
 
         // Tier 2: Ultra-fast 1-token decision for Smart Clean-up & Verbatim (never regenerates transcript)
         if mode != .formal {

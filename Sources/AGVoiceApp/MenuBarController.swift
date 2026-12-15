@@ -152,7 +152,9 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             let target = coordinator.pinnedTargetName ?? "Target"
             convTitle = "Stop Live Chat (📌 \(target))"
         } else {
-            convTitle = "Start Live Chat (2× \(coordinator.settings.shortcut.displayString))"
+            let hint = coordinator.settings.conversationShortcut?.displayString
+                ?? "2× \(coordinator.settings.shortcut.displayString)"
+            convTitle = "Start Live Chat (\(hint))"
         }
         let convItem = NSMenuItem(title: convTitle, action: #selector(handleToggleConversation), keyEquivalent: "")
         convItem.target = self

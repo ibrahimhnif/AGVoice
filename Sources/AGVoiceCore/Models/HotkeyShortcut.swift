@@ -33,6 +33,12 @@ public struct HotkeyShortcut: Codable, Equatable, Sendable {
         isSoloModifier: true
     )
 
+    public static let rightOption = HotkeyShortcut(
+        keyCode: 61,
+        modifierRawValue: CGEventFlags.maskAlternate.rawValue,
+        isSoloModifier: true
+    )
+
     public static let optionSpace = HotkeyShortcut(
         keyCode: 49,
         modifierRawValue: CGEventFlags.maskAlternate.rawValue,

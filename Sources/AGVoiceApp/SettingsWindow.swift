@@ -33,7 +33,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 550, height: 590),
+            contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -90,14 +90,19 @@ private struct SettingsRootView: View {
                 .tag(SettingsTab.permissions)
         }
         .padding(16)
-        .frame(width: 550, height: 590)
+        .frame(width: 560, height: 640)
     }
+}
+
+private enum ShortcutCaptureTarget {
+    case dictation
+    case conversation
 }
 
 private struct GeneralSettingsTab: View {
     @ObservedObject var settings: AppSettings
     let hotkeyMonitor: HotkeyMonitor
-    @State private var isCapturingShortcut = false
+    @State private var capturingTarget: ShortcutCaptureTarget?
     @State private var pendingSoloModifier: HotkeyShortcut?
     @State private var eventMonitor: Any?
 
@@ -107,30 +112,26 @@ private struct GeneralSettingsTab: View {
                 HStack {
                     Text("Dictation Hotkey")
                     Spacer()
-                    Button(captureButtonTitle) {
-                        if isCapturingShortcut {
+                    Button(captureButtonTitle(for: .dictation)) {
+                        if capturingTarget == .dictation {
                             stopCapturing()
                         } else {
-                            startCapturing()
+                            startCapturing(.dictation)
                         }
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(isCapturingShortcut ? .orange : .accentColor)
+                    .tint(capturingTarget == .dictation ? .orange : .accentColor)
                 }
 
                 HStack(spacing: 6) {
                     Text("Presets:")
                         .font(.caption)
                         .foregroundColor(.secondary)
-                    presetButton("Right ⌃", shortcut: .rightControl)
-                    presetButton("⌥Space", shortcut: .optionSpace)
-                    presetButton("Fn", shortcut: .fnKey)
+                    dictationPresetButton("Right ⌃", shortcut: .rightControl)
+                    dictationPresetButton("⌥Space", shortcut: .optionSpace)
+                    dictationPresetButton("Fn", shortcut: .fnKey)
                     Spacer()
                 }
-
-                Text("Supports single modifier keys (Right Control, Right Option, Fn) or any combo (e.g. ⌥Space, ⌘⇧D).")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
 
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -148,6 +149,31 @@ private struct GeneralSettingsTab: View {
             }
 
             Section("Hands-Free Live Chat (Pinned Target)") {
+                HStack {
+                    Text("Pin / Live Chat Hotkey")
+                    Spacer()
+                    Button(captureButtonTitle(for: .conversation)) {
+                        if capturingTarget == .conversation {
+                            stopCapturing()
+                        } else {
+                            startCapturing(.conversation)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(capturingTarget == .conversation ? .orange : .green)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Presets:")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    conversationPresetButton("Right ⌥", shortcut: .rightOption)
+                    conversationPresetButton("Fn", shortcut: .fnKey)
+                    conversationPresetButton("None", shortcut: nil)
+                    Spacer()
+                }
+
+                Toggle("Also allow double-tap \(settings.shortcut.displayString) to Pin / Unpin", isOn: $settings.allowDoubleTapConversation)
                 Toggle("Auto-press Enter when sending to pinned textbox", isOn: $settings.conversationAutoEnter)
                 Toggle("Typing guard (hold send while typing in another app)", isOn: $settings.conversationTypingGuard)
 
@@ -158,7 +184,7 @@ private struct GeneralSettingsTab: View {
                         .monospacedDigit()
                         .foregroundColor(.secondary)
                 }
-                Slider(value: $settings.conversationSilenceSeconds, in: 0.8...2.5, step: 0.1)
+                Slider(value: $settings.conversationSilenceSeconds, in: 0.7...2.5, step: 0.1)
 
                 HStack {
                     Text("Auto-Send Countdown")
@@ -168,10 +194,6 @@ private struct GeneralSettingsTab: View {
                         .foregroundColor(.secondary)
                 }
                 Slider(value: $settings.conversationCountdownSeconds, in: 0.5...3.0, step: 0.25)
-
-                Text("Double-tap \(settings.shortcut.displayString) in any textbox to Pin & start hands-free brainstorming. Single-press \(settings.shortcut.displayString) anytime to dictate into another app.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
             }
 
             Section("Behavior") {
@@ -195,18 +217,23 @@ private struct GeneralSettingsTab: View {
         }
     }
 
-    private var captureButtonTitle: String {
-        if !isCapturingShortcut {
+    private func captureButtonTitle(for target: ShortcutCaptureTarget) -> String {
+        if capturingTarget == target {
+            if let pending = pendingSoloModifier {
+                return "Release \(pending.displayString) or add key…"
+            }
+            return "Press key / modifier… (Esc cancels)"
+        }
+        switch target {
+        case .dictation:
             return settings.shortcut.displayString
+        case .conversation:
+            return settings.conversationShortcut?.displayString ?? "Not Set (Double-tap)"
         }
-        if let pending = pendingSoloModifier {
-            return "Release \(pending.displayString) or add key…"
-        }
-        return "Press key / modifier… (Esc cancels)"
     }
 
     @ViewBuilder
-    private func presetButton(_ title: String, shortcut: HotkeyShortcut) -> some View {
+    private func dictationPresetButton(_ title: String, shortcut: HotkeyShortcut) -> some View {
         Button(title) {
             stopCapturing()
             settings.shortcut = shortcut
@@ -216,18 +243,29 @@ private struct GeneralSettingsTab: View {
         .disabled(settings.shortcut == shortcut)
     }
 
-    private func startCapturing() {
-        isCapturingShortcut = true
+    @ViewBuilder
+    private func conversationPresetButton(_ title: String, shortcut: HotkeyShortcut?) -> some View {
+        Button(title) {
+            stopCapturing()
+            settings.conversationShortcut = shortcut
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(settings.conversationShortcut == shortcut)
+    }
+
+    private func startCapturing(_ target: ShortcutCaptureTarget) {
+        stopCapturing()
+        capturingTarget = target
         pendingSoloModifier = nil
         hotkeyMonitor.isSuspended = true
 
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             if event.type == .flagsChanged {
-                handleFlagsChangedCapture(event)
+                handleFlagsChangedCapture(event, target: target)
                 return event
             }
 
-            // Regular keyDown
             pendingSoloModifier = nil
             if event.keyCode == 53 { // Esc cancels
                 stopCapturing()
@@ -235,20 +273,20 @@ private struct GeneralSettingsTab: View {
             }
 
             let cgFlags = cgEventFlags(from: event.modifierFlags, includeFn: false)
-            // Require at least one modifier (or function key F1-F12) to prevent capturing normal typing keys
             let isFunctionKey = [96, 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122].contains(Int(event.keyCode))
             guard !cgFlags.isEmpty || isFunctionKey else {
                 NSSound.beep()
                 return nil
             }
 
-            settings.shortcut = HotkeyShortcut(keyCode: event.keyCode, modifiers: cgFlags, isSoloModifier: false)
+            let captured = HotkeyShortcut(keyCode: event.keyCode, modifiers: cgFlags, isSoloModifier: false)
+            applyCapturedShortcut(captured, target: target)
             stopCapturing()
             return nil
         }
     }
 
-    private func handleFlagsChangedCapture(_ event: NSEvent) {
+    private func handleFlagsChangedCapture(_ event: NSEvent, target: ShortcutCaptureTarget) {
         guard let solo = HotkeyShortcut.soloModifier(keyCode: event.keyCode) else { return }
         let cgFlags = cgEventFlags(from: event.modifierFlags, includeFn: true)
 
@@ -257,11 +295,19 @@ private struct GeneralSettingsTab: View {
         } else if let pending = pendingSoloModifier,
                   pending.keyCode == event.keyCode,
                   pending.matchesSoloModifierUp(keyCode: event.keyCode, flags: cgFlags) {
-            settings.shortcut = pending
+            applyCapturedShortcut(pending, target: target)
             stopCapturing()
         } else {
-            // Multiple modifiers held together -> clear pending solo until a regular key is pressed
             pendingSoloModifier = nil
+        }
+    }
+
+    private func applyCapturedShortcut(_ shortcut: HotkeyShortcut, target: ShortcutCaptureTarget) {
+        switch target {
+        case .dictation:
+            settings.shortcut = shortcut
+        case .conversation:
+            settings.conversationShortcut = shortcut
         }
     }
 
@@ -271,7 +317,7 @@ private struct GeneralSettingsTab: View {
             self.eventMonitor = nil
         }
         pendingSoloModifier = nil
-        isCapturingShortcut = false
+        capturingTarget = nil
         hotkeyMonitor.isSuspended = false
     }
 

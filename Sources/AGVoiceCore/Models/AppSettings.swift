@@ -16,6 +16,8 @@ public final class AppSettings: ObservableObject {
         static let geminiLiveModelId = "agvoice.geminiLiveModelId"
         static let geminiCleanupModelId = "agvoice.geminiCleanupModelId"
         static let shortcut = "agvoice.shortcut"
+        static let conversationShortcut = "agvoice.conversationShortcut"
+        static let allowDoubleTapConversation = "agvoice.allowDoubleTapConversation"
         static let holdThreshold = "agvoice.holdThreshold"
         static let autoPaste = "agvoice.autoPaste"
         static let restoreClipboard = "agvoice.restoreClipboard"
@@ -55,6 +57,20 @@ public final class AppSettings: ObservableObject {
                 defaults.set(data, forKey: Keys.shortcut)
             }
         }
+    }
+
+    @Published public var conversationShortcut: HotkeyShortcut? {
+        didSet {
+            if let conversationShortcut, let data = try? JSONEncoder().encode(conversationShortcut) {
+                defaults.set(data, forKey: Keys.conversationShortcut)
+            } else {
+                defaults.removeObject(forKey: Keys.conversationShortcut)
+            }
+        }
+    }
+
+    @Published public var allowDoubleTapConversation: Bool {
+        didSet { defaults.set(allowDoubleTapConversation, forKey: Keys.allowDoubleTapConversation) }
     }
 
     @Published public var holdThresholdSeconds: TimeInterval {
@@ -128,6 +144,15 @@ public final class AppSettings: ObservableObject {
         } else {
             self.shortcut = .defaultShortcut
         }
+
+        if let convData = defaults.data(forKey: Keys.conversationShortcut),
+           let decodedConv = try? JSONDecoder().decode(HotkeyShortcut.self, from: convData) {
+            self.conversationShortcut = decodedConv
+        } else {
+            self.conversationShortcut = nil
+        }
+
+        self.allowDoubleTapConversation = defaults.object(forKey: Keys.allowDoubleTapConversation) as? Bool ?? true
 
         let storedHold = defaults.double(forKey: Keys.holdThreshold)
         self.holdThresholdSeconds = storedHold > 0 ? storedHold : 0.30

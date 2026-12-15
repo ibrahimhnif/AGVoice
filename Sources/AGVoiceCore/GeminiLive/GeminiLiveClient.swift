@@ -194,7 +194,8 @@ public actor GeminiLiveClient {
 
         let committed = committedTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         let interim = currentInterim.trimmingCharacters(in: .whitespacesAndNewlines)
-        let rawText = !committed.isEmpty ? committed : interim
+        let rawMerged = !committed.isEmpty ? committed : interim
+        let rawText = DisfluencyScrubber.clean(rawMerged, mode: mode)
         let capturedErr = sessionError
         let usedNativeSmart = isSmartMode
 

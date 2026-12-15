@@ -121,6 +121,8 @@ public final class DictationCoordinator: ObservableObject {
         self.conversationSM = ConversationStateMachine(countdownDurationSeconds: settings.conversationCountdownSeconds)
         self.hotkeyMonitor = HotkeyMonitor(
             shortcut: settings.shortcut,
+            conversationShortcut: settings.conversationShortcut,
+            allowDoubleTapConversation: settings.allowDoubleTapConversation,
             holdThresholdSeconds: settings.holdThresholdSeconds
         )
         self.textInjector = TextInjector()
@@ -1144,6 +1146,18 @@ public final class DictationCoordinator: ObservableObject {
         settings.$shortcut
             .sink { [weak self] newShortcut in
                 self?.hotkeyMonitor.shortcut = newShortcut
+            }
+            .store(in: &cancellables)
+
+        settings.$conversationShortcut
+            .sink { [weak self] newConvShortcut in
+                self?.hotkeyMonitor.conversationShortcut = newConvShortcut
+            }
+            .store(in: &cancellables)
+
+        settings.$allowDoubleTapConversation
+            .sink { [weak self] allow in
+                self?.hotkeyMonitor.allowDoubleTapConversation = allow
             }
             .store(in: &cancellables)
 

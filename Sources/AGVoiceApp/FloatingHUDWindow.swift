@@ -486,7 +486,7 @@ private struct FloatingHUDView: View {
                         .foregroundColor(.green.opacity(0.95))
                 }
                 .buttonStyle(.plain)
-                .help("Start Hands-Free Live Chat (Double-tap \(coordinator.settings.shortcut.displayString))")
+                .help("Start Hands-Free Live Chat (\(coordinator.settings.conversationShortcut?.displayString ?? "Double-tap \(coordinator.settings.shortcut.displayString)"))")
             }
         }
         .padding(.horizontal, 12)

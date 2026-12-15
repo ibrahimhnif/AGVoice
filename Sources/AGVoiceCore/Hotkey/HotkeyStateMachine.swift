@@ -25,13 +25,16 @@ public struct HotkeyStateMachine: Sendable {
     public private(set) var state: State = .idle
     public var holdThresholdSeconds: TimeInterval
     public var doubleTapWindowSeconds: TimeInterval
+    public var doubleTapEnabled: Bool
 
     public init(
         holdThresholdSeconds: TimeInterval = 0.30,
-        doubleTapWindowSeconds: TimeInterval = 0.48
+        doubleTapWindowSeconds: TimeInterval = 0.48,
+        doubleTapEnabled: Bool = true
     ) {
         self.holdThresholdSeconds = holdThresholdSeconds
         self.doubleTapWindowSeconds = doubleTapWindowSeconds
+        self.doubleTapEnabled = doubleTapEnabled
     }
 
     public var isRecording: Bool {
@@ -80,7 +83,7 @@ public struct HotkeyStateMachine: Sendable {
         case (.recordingToggle(let enteredAt), .shortcutDown(let now)):
             let sinceToggle = now.timeIntervalSince(enteredAt)
             state = .idle
-            if sinceToggle <= doubleTapWindowSeconds + 1e-6 {
+            if doubleTapEnabled && sinceToggle <= doubleTapWindowSeconds + 1e-6 {
                 return .toggleConversationMode
             }
             return .stopAndTranscribe
