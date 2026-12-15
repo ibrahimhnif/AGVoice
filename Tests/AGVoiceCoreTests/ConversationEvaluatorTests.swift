@@ -40,4 +40,36 @@ final class ConversationEvaluatorTests: XCTestCase {
         XCTAssertEqual(String(data: wav.subdata(in: 8..<12), encoding: .ascii), "WAVE")
         XCTAssertEqual(String(data: wav.subdata(in: 36..<40), encoding: .ascii), "data")
     }
+
+    func testFastPathIgnoresPureFillers() {
+        let res = ConversationFastPath.evaluate(newTranscript: "hmm...", existingDraft: "Draft lama", mode: .smartCleanup)
+        XCTAssertEqual(res?.decision, .ignore)
+        XCTAssertEqual(res?.transcript, "Draft lama")
+    }
+
+    func testFastPathHoldsTrailingConnectorsAndPunctuation() {
+        let res1 = ConversationFastPath.evaluate(newTranscript: "Jadi rencananya nanti kita pakai Redis terus", existingDraft: "", mode: .smartCleanup)
+        XCTAssertEqual(res1?.decision, .hold)
+        XCTAssertEqual(res1?.transcript, "Jadi rencananya nanti kita pakai Redis terus")
+
+        let res2 = ConversationFastPath.evaluate(newTranscript: "Coba cek bagian auth,", existingDraft: "", mode: .smartCleanup)
+        XCTAssertEqual(res2?.decision, .hold)
+    }
+
+    func testFastPathDetectsExplicitSendCommandAndStripsCue() {
+        let res = ConversationFastPath.evaluate(newTranscript: "Tolong buatkan unit test kirim sekarang.", existingDraft: "", mode: .smartCleanup)
+        XCTAssertEqual(res?.decision, .send)
+        XCTAssertEqual(res?.transcript, "Tolong buatkan unit test")
+    }
+
+    func testFastPathReturnsNilForAmbiguousCompleteSentence() {
+        let res = ConversationFastPath.evaluate(newTranscript: "Tolong review arsitektur ini ya.", existingDraft: "", mode: .smartCleanup)
+        XCTAssertNil(res)
+    }
+
+    func testParseOneTokenDecisionHandlesKeywords() {
+        XCTAssertEqual(ConversationDecisionParser.parseOneTokenDecision("SEND\n"), .send)
+        XCTAssertEqual(ConversationDecisionParser.parseOneTokenDecision("hold"), .hold)
+        XCTAssertEqual(ConversationDecisionParser.parseOneTokenDecision("IGNORE"), .ignore)
+    }
 }

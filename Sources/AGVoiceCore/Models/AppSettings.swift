@@ -140,10 +140,10 @@ public final class AppSettings: ObservableObject {
         self.agyExecutablePath = defaults.string(forKey: Keys.agyExecutablePath) ?? ""
 
         let storedSilence = defaults.double(forKey: Keys.conversationSilenceSeconds)
-        self.conversationSilenceSeconds = storedSilence > 0 ? storedSilence : 1.30
+        self.conversationSilenceSeconds = storedSilence > 0 ? storedSilence : 1.00
 
         let storedCountdown = defaults.double(forKey: Keys.conversationCountdownSeconds)
-        self.conversationCountdownSeconds = storedCountdown > 0 ? storedCountdown : 1.50
+        self.conversationCountdownSeconds = storedCountdown > 0 ? storedCountdown : 1.00
 
         self.conversationAutoEnter = defaults.object(forKey: Keys.conversationAutoEnter) as? Bool ?? true
         self.conversationTypingGuard = defaults.object(forKey: Keys.conversationTypingGuard) as? Bool ?? true
