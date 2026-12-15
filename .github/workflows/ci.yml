@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-build:
+    name: Test & Build macOS App
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build & verify AGVoice.app bundle
+        run: |
+          chmod +x scripts/build-app.sh
+          ./scripts/build-app.sh --universal
+          file build/AGVoice.app/Contents/MacOS/AGVoice

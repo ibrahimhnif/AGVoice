@@ -1,0 +1,283 @@
+import AGVoiceCore
+import AppKit
+import Combine
+import Foundation
+
+@MainActor
+public final class MenuBarController: NSObject, NSMenuDelegate {
+    private let statusItem: NSStatusItem
+    private let coordinator: DictationCoordinator
+    private let onOpenSettings: (SettingsTab) -> Void
+    private var cancellables: Set<AnyCancellable> = []
+
+    public init(coordinator: DictationCoordinator, onOpenSettings: @escaping (SettingsTab) -> Void) {
+        self.coordinator = coordinator
+        self.onOpenSettings = onOpenSettings
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
+
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        updateIcon()
+        observeState()
+    }
+
+    private func observeState() {
+        coordinator.$hudPhase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
+
+        coordinator.$engineStatus
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
+
+        coordinator.settings.$engine
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
+
+        coordinator.$hasGeminiAPIKey
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
+    }
+
+    private func updateIcon() {
+        guard let button = statusItem.button else { return }
+
+        let symbolName: String
+        var tintColor: NSColor? = nil
+
+        switch coordinator.hudPhase {
+        case .recording:
+            symbolName = "waveform.circle.fill"
+            tintColor = .systemRed
+        case .transcribing:
+            symbolName = "ellipsis.circle.fill"
+            tintColor = .systemBlue
+        default:
+            if coordinator.settings.engine == .geminiLive {
+                symbolName = coordinator.hasGeminiAPIKey ? "mic.fill" : "exclamationmark.triangle"
+                tintColor = coordinator.hasGeminiAPIKey ? nil : .systemOrange
+            } else if case .error = coordinator.engineStatus {
+                symbolName = "exclamationmark.triangle"
+                tintColor = .systemOrange
+            } else {
+                symbolName = "mic.fill"
+                tintColor = nil
+            }
+        }
+
+        let config = NSImage.SymbolConfiguration(pointSize: 14, weight: .medium)
+        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "AGVoice")?
+            .withSymbolConfiguration(config) {
+            if let tintColor {
+                image.isTemplate = false
+                button.contentTintColor = tintColor
+            } else {
+                image.isTemplate = true
+                button.contentTintColor = nil
+            }
+            button.image = image
+        } else {
+            button.title = "AG"
+        }
+    }
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        // 1. Engine Status
+        let statusTitle: String
+        if coordinator.settings.engine == .geminiLive {
+            if coordinator.hasGeminiAPIKey {
+                statusTitle = "● Live · \(coordinator.settings.geminiLiveModelId)"
+            } else {
+                statusTitle = "⚠ Gemini Live · Set API Key in Settings"
+            }
+        } else {
+            switch coordinator.engineStatus {
+            case .ready:
+                let activeModelName = coordinator.availableModels
+                    .first(where: { $0.modelId == coordinator.settings.modelId })?.name
+                    ?? coordinator.settings.modelId
+                statusTitle = "● ACP · \(activeModelName)"
+            case .starting:
+                statusTitle = "○ Starting Antigravity ACP…"
+            case .stopped:
+                statusTitle = "○ Engine Stopped"
+            case .error(let msg):
+                let short = msg.count > 44 ? String(msg.prefix(42)) + "…" : msg
+                statusTitle = "⚠ \(short)"
+            }
+        }
+        let statusEntry = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
+        statusEntry.isEnabled = false
+        menu.addItem(statusEntry)
+
+        // 2. Manual Start / Stop Dictation
+        let actionTitle = coordinator.isRecording
+            ? "Stop & Transcribe"
+            : "Start Dictation (\(coordinator.settings.shortcut.displayString))"
+        let toggleItem = NSMenuItem(title: actionTitle, action: #selector(handleToggleDictation), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+
+        menu.addItem(.separator())
+
+        // 3. Engine Switcher
+        let engineHeader = NSMenuItem(title: "Engine", action: nil, keyEquivalent: "")
+        engineHeader.isEnabled = false
+        menu.addItem(engineHeader)
+
+        for eng in TranscriptionEngine.allCases {
+            let item = NSMenuItem(title: eng.displayName, action: #selector(handleSelectEngine(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = eng.rawValue
+            item.state = (coordinator.settings.engine == eng) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        // 4. Mode selection
+        let modeHeader = NSMenuItem(title: "Transcription Mode", action: nil, keyEquivalent: "")
+        modeHeader.isEnabled = false
+        menu.addItem(modeHeader)
+
+        for mode in TranscriptionMode.allCases {
+            let item = NSMenuItem(title: mode.displayName, action: #selector(handleSelectMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = (coordinator.settings.mode == mode) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.addItem(.separator())
+
+        // 5. Model submenu (engine-aware)
+        let modelSubmenuItem = NSMenuItem(title: "Model", action: nil, keyEquivalent: "")
+        let modelSubmenu = NSMenu()
+        if coordinator.settings.engine == .geminiLive {
+            let liveModels = coordinator.geminiLiveModels.isEmpty
+                ? [ACPModelInfo(modelId: AppSettings.defaultGeminiLiveModelId, name: AppSettings.defaultGeminiLiveModelId)]
+                : coordinator.geminiLiveModels
+            for model in liveModels {
+                let item = NSMenuItem(title: model.name, action: #selector(handleSelectLiveModel(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = model.modelId
+                item.state = (coordinator.settings.geminiLiveModelId == model.modelId) ? .on : .off
+                modelSubmenu.addItem(item)
+            }
+        } else {
+            let models = coordinator.availableModels.isEmpty
+                ? [
+                    ACPModelInfo(modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low) — Fast"),
+                    ACPModelInfo(modelId: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)"),
+                    ACPModelInfo(modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)")
+                ]
+                : coordinator.availableModels
+
+            for model in models {
+                let item = NSMenuItem(title: model.name, action: #selector(handleSelectACPModel(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = model.modelId
+                item.state = (coordinator.settings.modelId == model.modelId) ? .on : .off
+                modelSubmenu.addItem(item)
+            }
+        }
+        modelSubmenuItem.submenu = modelSubmenu
+        menu.addItem(modelSubmenuItem)
+
+        // 6. Recent History submenu
+        let historyMenuItem = NSMenuItem(title: "Recent History", action: nil, keyEquivalent: "")
+        let historyMenu = NSMenu()
+        if coordinator.history.isEmpty {
+            let emptyItem = NSMenuItem(title: "No transcriptions yet", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            historyMenu.addItem(emptyItem)
+        } else {
+            for (idx, entry) in coordinator.history.enumerated() {
+                let item = NSMenuItem(
+                    title: entry.menuPreview,
+                    action: #selector(handleCopyHistory(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = idx
+                historyMenu.addItem(item)
+            }
+        }
+        historyMenuItem.submenu = historyMenu
+        menu.addItem(historyMenuItem)
+
+        menu.addItem(.separator())
+
+        // 7. Restart / Refresh Engine, Settings, Quit
+        let restartTitle = coordinator.settings.engine == .geminiLive ? "Refresh Gemini Live Models" : "Restart Antigravity Engine"
+        let restartItem = NSMenuItem(title: restartTitle, action: #selector(handleRestartEngine), keyEquivalent: "")
+        restartItem.target = self
+        menu.addItem(restartItem)
+
+        let settingsItem = NSMenuItem(title: "Settings & API Key…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "Quit AGVoice", action: #selector(handleQuit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+    }
+
+    @objc private func handleToggleDictation() {
+        coordinator.toggleManualRecording()
+    }
+
+    @objc private func handleSelectEngine(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let eng = TranscriptionEngine(rawValue: raw) else { return }
+        coordinator.settings.engine = eng
+        if eng == .geminiLive && !coordinator.hasGeminiAPIKey {
+            onOpenSettings(.permissions)
+        }
+    }
+
+    @objc private func handleSelectMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let mode = TranscriptionMode(rawValue: raw) else { return }
+        coordinator.settings.mode = mode
+    }
+
+    @objc private func handleSelectACPModel(_ sender: NSMenuItem) {
+        guard let modelId = sender.representedObject as? String else { return }
+        coordinator.settings.modelId = modelId
+    }
+
+    @objc private func handleSelectLiveModel(_ sender: NSMenuItem) {
+        guard let modelId = sender.representedObject as? String else { return }
+        coordinator.settings.geminiLiveModelId = modelId
+    }
+
+    @objc private func handleCopyHistory(_ sender: NSMenuItem) {
+        let idx = sender.tag
+        guard idx >= 0 && idx < coordinator.history.count else { return }
+        coordinator.copyHistoryItem(coordinator.history[idx])
+    }
+
+    @objc private func handleRestartEngine() {
+        coordinator.restartEngine()
+    }
+
+    @objc private func handleOpenSettings() {
+        onOpenSettings(.general)
+    }
+
+    @objc private func handleQuit() {
+        NSApp.terminate(nil)
+    }
+}

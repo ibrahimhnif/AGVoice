@@ -1,0 +1,485 @@
+import AGVoiceCore
+import AppKit
+import SwiftUI
+
+public enum SettingsTab: Hashable {
+    case general
+    case transcription
+    case permissions
+}
+
+@MainActor
+public final class SettingsWindowController: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private let coordinator: DictationCoordinator
+    private let tabState = SettingsTabState()
+
+    public init(coordinator: DictationCoordinator) {
+        self.coordinator = coordinator
+        super.init()
+    }
+
+    public func show(tab: SettingsTab = .general) {
+        tabState.selectedTab = tab
+        coordinator.refreshPermissions()
+
+        if let window {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+
+        let rootView = SettingsRootView(coordinator: coordinator, tabState: tabState)
+        let hosting = NSHostingView(rootView: rootView)
+
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 520),
+            styleMask: [.titled, .closable, .miniaturizable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "AGVoice Settings"
+        win.contentView = hosting
+        win.center()
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+
+        self.window = win
+        win.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    public func windowWillClose(_ notification: Notification) {
+        coordinator.hotkeyMonitor.isSuspended = false
+    }
+}
+
+@MainActor
+private final class SettingsTabState: ObservableObject {
+    @Published var selectedTab: SettingsTab = .general
+}
+
+private struct SettingsRootView: View {
+    @ObservedObject var coordinator: DictationCoordinator
+    @ObservedObject var tabState: SettingsTabState
+
+    var body: some View {
+        TabView(selection: $tabState.selectedTab) {
+            GeneralSettingsTab(
+                settings: coordinator.settings,
+                hotkeyMonitor: coordinator.hotkeyMonitor
+            )
+            .tabItem {
+                Label("General", systemImage: "gearshape")
+            }
+            .tag(SettingsTab.general)
+
+            TranscriptionSettingsTab(
+                coordinator: coordinator,
+                settings: coordinator.settings
+            )
+            .tabItem {
+                Label("Transcription", systemImage: "waveform")
+            }
+            .tag(SettingsTab.transcription)
+
+            PermissionsSettingsTab(coordinator: coordinator, settings: coordinator.settings)
+                .tabItem {
+                    Label("Setup & Engine", systemImage: "checkmark.shield")
+                }
+                .tag(SettingsTab.permissions)
+        }
+        .padding(16)
+        .frame(width: 540, height: 520)
+    }
+}
+
+private struct GeneralSettingsTab: View {
+    @ObservedObject var settings: AppSettings
+    let hotkeyMonitor: HotkeyMonitor
+    @State private var isCapturingShortcut = false
+    @State private var pendingSoloModifier: HotkeyShortcut?
+    @State private var eventMonitor: Any?
+
+    var body: some View {
+        Form {
+            Section("Global Shortcut (Hybrid Push-to-Talk & Toggle)") {
+                HStack {
+                    Text("Dictation Hotkey")
+                    Spacer()
+                    Button(captureButtonTitle) {
+                        if isCapturingShortcut {
+                            stopCapturing()
+                        } else {
+                            startCapturing()
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(isCapturingShortcut ? .orange : .accentColor)
+                }
+
+                HStack(spacing: 6) {
+                    Text("Presets:")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    presetButton("Right ⌃", shortcut: .rightControl)
+                    presetButton("⌥Space", shortcut: .optionSpace)
+                    presetButton("Fn", shortcut: .fnKey)
+                    Spacer()
+                }
+
+                Text("Supports single modifier keys (Right Control, Right Option, Fn) or any combo (e.g. ⌥Space, ⌘⇧D).")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Push-to-Talk Hold Threshold")
+                        Spacer()
+                        Text("\(Int(settings.holdThresholdSeconds * 1000)) ms")
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $settings.holdThresholdSeconds, in: 0.15...0.60, step: 0.05)
+                    Text("Tap quicker than threshold = Toggle start/stop. Hold longer = Push-to-Talk.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Section("Behavior") {
+                Toggle("Always show mini floating pill (Wispr Flow style)", isOn: $settings.alwaysShowFloatingPill)
+                Toggle("Auto-paste into active app (Cmd+V)", isOn: $settings.autoPasteEnabled)
+                Toggle("Restore previous clipboard after paste", isOn: $settings.restoreClipboardEnabled)
+                    .disabled(!settings.autoPasteEnabled)
+                Toggle("Play subtle start/stop sound cues", isOn: $settings.soundFeedbackEnabled)
+                Toggle(
+                    "Launch AGVoice at login",
+                    isOn: Binding(
+                        get: { settings.launchAtLoginEnabled },
+                        set: { settings.launchAtLoginEnabled = $0 }
+                    )
+                )
+            }
+        }
+        .formStyle(.grouped)
+        .onDisappear {
+            stopCapturing()
+        }
+    }
+
+    private var captureButtonTitle: String {
+        if !isCapturingShortcut {
+            return settings.shortcut.displayString
+        }
+        if let pending = pendingSoloModifier {
+            return "Release \(pending.displayString) or add key…"
+        }
+        return "Press key / modifier… (Esc cancels)"
+    }
+
+    @ViewBuilder
+    private func presetButton(_ title: String, shortcut: HotkeyShortcut) -> some View {
+        Button(title) {
+            stopCapturing()
+            settings.shortcut = shortcut
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .disabled(settings.shortcut == shortcut)
+    }
+
+    private func startCapturing() {
+        isCapturingShortcut = true
+        pendingSoloModifier = nil
+        hotkeyMonitor.isSuspended = true
+
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            if event.type == .flagsChanged {
+                handleFlagsChangedCapture(event)
+                return event
+            }
+
+            // Regular keyDown
+            pendingSoloModifier = nil
+            if event.keyCode == 53 { // Esc cancels
+                stopCapturing()
+                return nil
+            }
+
+            let cgFlags = cgEventFlags(from: event.modifierFlags, includeFn: false)
+            // Require at least one modifier (or function key F1-F12) to prevent capturing normal typing keys
+            let isFunctionKey = [96, 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122].contains(Int(event.keyCode))
+            guard !cgFlags.isEmpty || isFunctionKey else {
+                NSSound.beep()
+                return nil
+            }
+
+            settings.shortcut = HotkeyShortcut(keyCode: event.keyCode, modifiers: cgFlags, isSoloModifier: false)
+            stopCapturing()
+            return nil
+        }
+    }
+
+    private func handleFlagsChangedCapture(_ event: NSEvent) {
+        guard let solo = HotkeyShortcut.soloModifier(keyCode: event.keyCode) else { return }
+        let cgFlags = cgEventFlags(from: event.modifierFlags, includeFn: true)
+
+        if solo.matchesSoloModifierDown(keyCode: event.keyCode, flags: cgFlags) {
+            pendingSoloModifier = solo
+        } else if let pending = pendingSoloModifier,
+                  pending.keyCode == event.keyCode,
+                  pending.matchesSoloModifierUp(keyCode: event.keyCode, flags: cgFlags) {
+            settings.shortcut = pending
+            stopCapturing()
+        } else {
+            // Multiple modifiers held together -> clear pending solo until a regular key is pressed
+            pendingSoloModifier = nil
+        }
+    }
+
+    private func stopCapturing() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+        pendingSoloModifier = nil
+        isCapturingShortcut = false
+        hotkeyMonitor.isSuspended = false
+    }
+
+    private func cgEventFlags(from flags: NSEvent.ModifierFlags, includeFn: Bool) -> CGEventFlags {
+        var result: CGEventFlags = []
+        if flags.contains(.command) { result.insert(.maskCommand) }
+        if flags.contains(.option) { result.insert(.maskAlternate) }
+        if flags.contains(.control) { result.insert(.maskControl) }
+        if flags.contains(.shift) { result.insert(.maskShift) }
+        if includeFn && flags.contains(.function) { result.insert(.maskSecondaryFn) }
+        return result
+    }
+}
+
+private struct TranscriptionSettingsTab: View {
+    @ObservedObject var coordinator: DictationCoordinator
+    @ObservedObject var settings: AppSettings
+
+    private var acpModelList: [ACPModelInfo] {
+        if !coordinator.availableModels.isEmpty { return coordinator.availableModels }
+        return [
+            ACPModelInfo(modelId: "gemini-4-hydrogen-low", name: "Gemini 4 Hydrogen (Low)"),
+            ACPModelInfo(modelId: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)"),
+            ACPModelInfo(modelId: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)")
+        ]
+    }
+
+    private var liveModelList: [ACPModelInfo] {
+        if !coordinator.geminiLiveModels.isEmpty { return coordinator.geminiLiveModels }
+        return [
+            ACPModelInfo(modelId: settings.geminiLiveModelId, name: settings.geminiLiveModelId)
+        ]
+    }
+
+    private var cleanupModelList: [ACPModelInfo] {
+        if !coordinator.geminiCleanupModels.isEmpty { return coordinator.geminiCleanupModels }
+        return [
+            ACPModelInfo(modelId: settings.geminiCleanupModelId, name: settings.geminiCleanupModelId)
+        ]
+    }
+
+    var body: some View {
+        Form {
+            Section("Engine & Mode") {
+                Picker("Speech Engine", selection: $settings.engine) {
+                    ForEach(TranscriptionEngine.allCases) { eng in
+                        Text(eng.displayName).tag(eng)
+                    }
+                }
+                Text(settings.engine.summary)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
+                Picker("Default Mode", selection: $settings.mode) {
+                    ForEach(TranscriptionMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                Text(settings.mode.summary)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("Model") {
+                if settings.engine == .antigravityACP {
+                    Picker("Antigravity Model", selection: $settings.modelId) {
+                        ForEach(acpModelList) { model in
+                            Text(model.name).tag(model.modelId)
+                        }
+                    }
+                    Text("Models with (Low) effort give the fastest ~3s dictation latency using your Antigravity subscription.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    Picker("Gemini Live Model", selection: $settings.geminiLiveModelId) {
+                        ForEach(liveModelList) { model in
+                            Text(model.name).tag(model.modelId)
+                        }
+                    }
+                    Picker("Clean-up Model (Smart / Formal)", selection: $settings.geminiCleanupModelId) {
+                        ForEach(cleanupModelList) { model in
+                            Text(model.name).tag(model.modelId)
+                        }
+                    }
+                    Text("Live model streams real-time text to the HUD; Clean-up model polishes fillers/punctuation in ~0.5s after you stop.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Section("Custom Vocabulary (Optional)") {
+                TextEditor(text: $settings.customVocabulary)
+                    .font(.system(size: 12))
+                    .frame(height: 70)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                    )
+                Text("Comma-separated names, product terms, or acronyms (e.g. Antigravity, AGVoice, Kubernetes, Figma).")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct PermissionsSettingsTab: View {
+    @ObservedObject var coordinator: DictationCoordinator
+    @ObservedObject var settings: AppSettings
+    @State private var apiKeyInput: String = ""
+
+    var body: some View {
+        Form {
+            Section("macOS Permissions") {
+                permissionRow(
+                    title: "Microphone",
+                    detail: coordinator.micStatus.isGranted ? "Granted" : "Required to record your voice",
+                    granted: coordinator.micStatus.isGranted,
+                    actionTitle: coordinator.micStatus == .notDetermined ? "Request" : "Open Settings"
+                ) {
+                    if coordinator.micStatus == .notDetermined {
+                        coordinator.requestMicrophonePermission()
+                    } else {
+                        coordinator.permissions.openMicrophoneSettings()
+                    }
+                }
+
+                permissionRow(
+                    title: "Accessibility",
+                    detail: coordinator.accessibilityGranted ? "Granted" : "Required for global shortcut & auto-paste",
+                    granted: coordinator.accessibilityGranted,
+                    actionTitle: "Grant / Settings"
+                ) {
+                    coordinator.requestAccessibilityPermission()
+                    coordinator.permissions.openAccessibilitySettings()
+                }
+            }
+
+            Section("Gemini Live API Key (Real-Time Streaming · macOS Keychain)") {
+                HStack {
+                    Image(systemName: coordinator.hasGeminiAPIKey ? "checkmark.circle.fill" : "key.fill")
+                        .foregroundColor(coordinator.hasGeminiAPIKey ? .green : .secondary)
+                    Text(coordinator.geminiKeyStatus)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                }
+
+                SecureField("Paste Gemini API Key (AIza…)", text: $apiKeyInput)
+                    .textFieldStyle(.roundedBorder)
+
+                HStack {
+                    Button(coordinator.isTestingGeminiKey ? "Testing…" : "Save & Test Key") {
+                        Task {
+                            await coordinator.saveGeminiAPIKey(apiKeyInput)
+                            if coordinator.hasGeminiAPIKey {
+                                settings.engine = .geminiLive
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || coordinator.isTestingGeminiKey)
+
+                    if coordinator.hasGeminiAPIKey {
+                        Button("Clear Key") {
+                            apiKeyInput = ""
+                            Task { await coordinator.saveGeminiAPIKey("") }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+
+            Section("Antigravity CLI Engine (agy acp · Ultra Subscription)") {
+                HStack {
+                    Image(systemName: coordinator.agyAuth?.isSignedIn == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundColor(coordinator.agyAuth?.isSignedIn == true ? .green : .orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(coordinator.engineStatus.label)
+                            .font(.system(size: 12, weight: .semibold))
+                        if let details = coordinator.agyAuth?.details {
+                            Text(details)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                    }
+                    Spacer()
+                }
+
+                TextField("Custom agy path (optional, auto-detected if blank)", text: $settings.agyExecutablePath)
+                    .textFieldStyle(.roundedBorder)
+
+                HStack {
+                    Button("Re-check Status") {
+                        coordinator.refreshPermissions()
+                        Task { await coordinator.checkAgyAndWarmUp() }
+                    }
+                    Button("Restart Engine") {
+                        coordinator.restartEngine()
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear {
+            coordinator.refreshPermissions()
+            if apiKeyInput.isEmpty {
+                apiKeyInput = KeychainHelper.loadGeminiAPIKey()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func permissionRow(
+        title: String,
+        detail: String,
+        granted: Bool,
+        actionTitle: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        HStack {
+            Image(systemName: granted ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundColor(granted ? .green : .orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium))
+                Text(detail).font(.caption).foregroundColor(.secondary)
+            }
+            Spacer()
+            if !granted {
+                Button(actionTitle, action: action)
+                    .buttonStyle(.bordered)
+            }
+        }
+    }
+}

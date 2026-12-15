@@ -1,0 +1,140 @@
+import Combine
+import Foundation
+import ServiceManagement
+
+public final class AppSettings: ObservableObject {
+    public static let defaultModelId = "gemini-4-hydrogen-low"
+    public static let defaultGeminiLiveModelId = "gemini-transcribe-live-1"
+    public static let defaultGeminiCleanupModelId = "gemini-2.5-flash"
+
+    private let defaults: UserDefaults
+
+    private enum Keys {
+        static let engine = "agvoice.engine"
+        static let mode = "agvoice.mode"
+        static let modelId = "agvoice.modelId"
+        static let geminiLiveModelId = "agvoice.geminiLiveModelId"
+        static let geminiCleanupModelId = "agvoice.geminiCleanupModelId"
+        static let shortcut = "agvoice.shortcut"
+        static let holdThreshold = "agvoice.holdThreshold"
+        static let autoPaste = "agvoice.autoPaste"
+        static let restoreClipboard = "agvoice.restoreClipboard"
+        static let soundFeedback = "agvoice.soundFeedback"
+        static let alwaysShowFloatingPill = "agvoice.alwaysShowFloatingPill"
+        static let customVocabulary = "agvoice.customVocabulary"
+        static let agyExecutablePath = "agvoice.agyExecutablePath"
+    }
+
+    @Published public var engine: TranscriptionEngine {
+        didSet { defaults.set(engine.rawValue, forKey: Keys.engine) }
+    }
+
+    @Published public var mode: TranscriptionMode {
+        didSet { defaults.set(mode.rawValue, forKey: Keys.mode) }
+    }
+
+    @Published public var modelId: String {
+        didSet { defaults.set(modelId, forKey: Keys.modelId) }
+    }
+
+    @Published public var geminiLiveModelId: String {
+        didSet { defaults.set(geminiLiveModelId, forKey: Keys.geminiLiveModelId) }
+    }
+
+    @Published public var geminiCleanupModelId: String {
+        didSet { defaults.set(geminiCleanupModelId, forKey: Keys.geminiCleanupModelId) }
+    }
+
+    @Published public var shortcut: HotkeyShortcut {
+        didSet {
+            if let data = try? JSONEncoder().encode(shortcut) {
+                defaults.set(data, forKey: Keys.shortcut)
+            }
+        }
+    }
+
+    @Published public var holdThresholdSeconds: TimeInterval {
+        didSet { defaults.set(holdThresholdSeconds, forKey: Keys.holdThreshold) }
+    }
+
+    @Published public var autoPasteEnabled: Bool {
+        didSet { defaults.set(autoPasteEnabled, forKey: Keys.autoPaste) }
+    }
+
+    @Published public var restoreClipboardEnabled: Bool {
+        didSet { defaults.set(restoreClipboardEnabled, forKey: Keys.restoreClipboard) }
+    }
+
+    @Published public var soundFeedbackEnabled: Bool {
+        didSet { defaults.set(soundFeedbackEnabled, forKey: Keys.soundFeedback) }
+    }
+
+    @Published public var alwaysShowFloatingPill: Bool {
+        didSet { defaults.set(alwaysShowFloatingPill, forKey: Keys.alwaysShowFloatingPill) }
+    }
+
+    @Published public var customVocabulary: String {
+        didSet { defaults.set(customVocabulary, forKey: Keys.customVocabulary) }
+    }
+
+    @Published public var agyExecutablePath: String {
+        didSet { defaults.set(agyExecutablePath, forKey: Keys.agyExecutablePath) }
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        if let rawEngine = defaults.string(forKey: Keys.engine),
+           let parsedEngine = TranscriptionEngine(rawValue: rawEngine) {
+            self.engine = parsedEngine
+        } else {
+            self.engine = .antigravityACP
+        }
+
+        if let rawMode = defaults.string(forKey: Keys.mode),
+           let parsed = TranscriptionMode(rawValue: rawMode) {
+            self.mode = parsed
+        } else {
+            self.mode = .smartCleanup
+        }
+
+        self.modelId = defaults.string(forKey: Keys.modelId) ?? Self.defaultModelId
+        self.geminiLiveModelId = defaults.string(forKey: Keys.geminiLiveModelId) ?? Self.defaultGeminiLiveModelId
+        self.geminiCleanupModelId = defaults.string(forKey: Keys.geminiCleanupModelId) ?? Self.defaultGeminiCleanupModelId
+
+        if let data = defaults.data(forKey: Keys.shortcut),
+           let decoded = try? JSONDecoder().decode(HotkeyShortcut.self, from: data) {
+            self.shortcut = decoded
+        } else {
+            self.shortcut = .defaultShortcut
+        }
+
+        let storedHold = defaults.double(forKey: Keys.holdThreshold)
+        self.holdThresholdSeconds = storedHold > 0 ? storedHold : 0.30
+
+        self.autoPasteEnabled = defaults.object(forKey: Keys.autoPaste) as? Bool ?? true
+        self.restoreClipboardEnabled = defaults.object(forKey: Keys.restoreClipboard) as? Bool ?? true
+        self.soundFeedbackEnabled = defaults.object(forKey: Keys.soundFeedback) as? Bool ?? true
+        self.alwaysShowFloatingPill = defaults.object(forKey: Keys.alwaysShowFloatingPill) as? Bool ?? true
+        self.customVocabulary = defaults.string(forKey: Keys.customVocabulary) ?? ""
+        self.agyExecutablePath = defaults.string(forKey: Keys.agyExecutablePath) ?? ""
+    }
+
+    public var launchAtLoginEnabled: Bool {
+        get {
+            SMAppService.mainApp.status == .enabled
+        }
+        set {
+            do {
+                if newValue {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+                objectWillChange.send()
+            } catch {
+                // Fails only when running unsigned outside an .app bundle; ignore silently.
+            }
+        }
+    }
+}

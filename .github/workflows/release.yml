@@ -1,0 +1,87 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish macOS Release
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Run unit tests
+        run: swift test
+
+      - name: Build Universal AGVoice.app, DMG, and ZIP
+        run: |
+          chmod +x scripts/build-app.sh
+          ./scripts/build-app.sh --universal --dmg --zip --version "${{ steps.meta.outputs.version }}"
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd build
+          shasum -a 256 AGVoice-v${{ steps.meta.outputs.version }}-macOS-universal.dmg \
+                        AGVoice-v${{ steps.meta.outputs.version }}-macOS-universal.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          VER="${{ steps.meta.outputs.version }}"
+          DMG="build/AGVoice-v${VER}-macOS-universal.dmg"
+          ZIP="build/AGVoice-v${VER}-macOS-universal.zip"
+          SUMS="build/SHA256SUMS.txt"
+
+          cat <<EOF > release-notes.md
+          ## AGVoice ${TAG} (macOS Universal — Apple Silicon & Intel)
+
+          Native macOS menu bar voice-to-text dictation powered by **Google Antigravity (`agy acp`)** and **Gemini Live API (`gemini-transcribe-live-1`)**.
+
+          ### Install on macOS (macOS 14+)
+          1. Download **\`AGVoice-v${VER}-macOS-universal.dmg\`** below and drag **AGVoice.app** into **Applications**.
+          2. Because this app is ad-hoc signed (not notarized with an Apple Developer ID), run this once in Terminal if macOS Gatekeeper blocks opening it:
+             \`\`\`bash
+             xattr -cr /Applications/AGVoice.app
+             open /Applications/AGVoice.app
+             \`\`\`
+          3. Grant **Microphone** and **Accessibility** permissions in **Settings → Setup & Engine**.
+          4. Choose your preferred engine:
+             - **Antigravity ACP (Ultra)**: works out of the box if \`agy\` CLI is installed and signed in (\`agy login\`).
+             - **Gemini Live (Real-time API)**: paste your Gemini API key in **Settings → Setup & Engine** (stored securely in macOS Keychain).
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$ZIP" "$SUMS" --clobber
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" "$DMG" "$ZIP" "$SUMS" \
+              --title "AGVoice ${TAG}" \
+              --notes-file release-notes.md
+          fi
