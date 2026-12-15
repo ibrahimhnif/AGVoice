@@ -28,7 +28,7 @@ public struct HotkeyStateMachine: Sendable {
 
     public init(
         holdThresholdSeconds: TimeInterval = 0.30,
-        doubleTapWindowSeconds: TimeInterval = 0.38
+        doubleTapWindowSeconds: TimeInterval = 0.48
     ) {
         self.holdThresholdSeconds = holdThresholdSeconds
         self.doubleTapWindowSeconds = doubleTapWindowSeconds

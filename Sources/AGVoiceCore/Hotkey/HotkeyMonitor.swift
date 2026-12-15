@@ -143,6 +143,8 @@ public final class HotkeyMonitor {
         let currentShortcut = _shortcut
         let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let flags = event.flags
+        // Use hardware HID timestamp (nanoseconds) so Main Thread audio engine startup never skews tap/hold/double-tap timing!
+        let eventTime = Date(timeIntervalSinceReferenceDate: TimeInterval(event.timestamp) / 1_000_000_000.0)
         var action: HotkeyStateMachine.Action = .none
         var suppress = false
 
@@ -152,12 +154,15 @@ public final class HotkeyMonitor {
                 if !activeShortcutKeyDown && currentShortcut.matchesSoloModifierDown(keyCode: keyCode, flags: flags) {
                     activeShortcutKeyDown = true
                     soloModifierChordingCancelled = false
-                    action = stateMachine.handle(.shortcutDown(Date()))
+                    action = stateMachine.handle(.shortcutDown(eventTime))
+                    if action == .toggleConversationMode {
+                        activeShortcutKeyDown = false
+                    }
                 } else if activeShortcutKeyDown {
                     if currentShortcut.matchesSoloModifierUp(keyCode: keyCode, flags: flags) {
                         activeShortcutKeyDown = false
                         if !soloModifierChordingCancelled {
-                            action = stateMachine.handle(.shortcutUp(Date()))
+                            action = stateMachine.handle(.shortcutUp(eventTime))
                         }
                         soloModifierChordingCancelled = false
                     } else if let soloFlag = currentShortcut.soloModifierFlag {
@@ -194,14 +199,17 @@ public final class HotkeyMonitor {
                     suppress = true
                 } else if currentShortcut.matches(keyCode: keyCode, flags: flags) {
                     activeShortcutKeyDown = true
-                    action = stateMachine.handle(.shortcutDown(Date()))
+                    action = stateMachine.handle(.shortcutDown(eventTime))
+                    if action == .toggleConversationMode {
+                        activeShortcutKeyDown = false
+                    }
                     suppress = true
                 }
 
             case .keyUp:
                 if activeShortcutKeyDown && keyCode == currentShortcut.keyCode {
                     activeShortcutKeyDown = false
-                    action = stateMachine.handle(.shortcutUp(Date()))
+                    action = stateMachine.handle(.shortcutUp(eventTime))
                     suppress = true
                 }
 
@@ -210,7 +218,7 @@ public final class HotkeyMonitor {
                     let normalized = flags.intersection(HotkeyShortcut.relevantModifierMask)
                     if !normalized.contains(currentShortcut.modifiers) {
                         activeShortcutKeyDown = false
-                        action = stateMachine.handle(.shortcutUp(Date()))
+                        action = stateMachine.handle(.shortcutUp(eventTime))
                     }
                 }
 
