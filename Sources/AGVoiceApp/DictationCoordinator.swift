@@ -72,6 +72,7 @@ public final class DictationCoordinator: ObservableObject {
     @Published public private(set) var pinnedTargetName: String? = nil
     @Published public private(set) var conversationLevels: [Float] = Array(repeating: 0.08, count: 14)
     @Published public private(set) var conversationSpeechElapsed: TimeInterval = 0
+    @Published public private(set) var conversationLiveText: String = ""
 
     public var onOpenPermissionsRequested: (() -> Void)?
 
@@ -90,6 +91,9 @@ public final class DictationCoordinator: ObservableObject {
     private var pendingConversationSegment: VADRecordedSegment?
     private var conversationEvalTask: Task<Void, Never>?
     private var countdownTimer: Timer?
+    private nonisolated let conversationLiveSinkBox = LockedAudioSink()
+    private var conversationLiveForwardTask: Task<Void, Error>?
+    private var conversationLiveSessionActive = false
 
     private var cancellables: Set<AnyCancellable> = []
     private var hudDismissTask: Task<Void, Never>?
@@ -186,6 +190,7 @@ public final class DictationCoordinator: ObservableObject {
         accessibilityPollTimer = nil
         stopCountdownTimer()
         conversationEvalTask?.cancel()
+        cancelConversationLiveStream()
         vadMonitor.stop()
         hotkeyMonitor.stop()
         audioRecorder.cancelRecording()
@@ -387,9 +392,11 @@ public final class DictationCoordinator: ObservableObject {
         stopCountdownTimer()
         conversationEvalTask?.cancel()
         conversationEvalTask = nil
+        cancelConversationLiveStream()
         pendingConversationSegment = nil
         pinnedTarget = nil
         pinnedTargetName = nil
+        conversationLiveText = ""
 
         let effect = conversationSM.handle(.stopSession)
         syncConversationState()
@@ -402,6 +409,8 @@ public final class DictationCoordinator: ObservableObject {
     public func pauseConversation() {
         stopCountdownTimer()
         conversationEvalTask?.cancel()
+        cancelConversationLiveStream()
+        conversationLiveText = ""
         let effect = conversationSM.handle(.pause)
         syncConversationState()
         applyConversationEffect(effect)
@@ -444,11 +453,60 @@ public final class DictationCoordinator: ObservableObject {
 
     public func clearConversationDraft() {
         stopCountdownTimer()
+        cancelConversationLiveStream()
+        conversationLiveText = ""
         vadMonitor.discardActiveSpeech()
         let effect = conversationSM.handle(.clearDraft)
         syncConversationState()
         applyConversationEffect(effect)
         soundFeedback.play(.cancel, enabled: settings.soundFeedbackEnabled)
+    }
+
+    private func startConversationLiveStreamIfEligible(localStream: AsyncStream<Data>) {
+        guard settings.engine == .geminiLive else {
+            conversationLiveSinkBox.finishAndClear()
+            return
+        }
+        let apiKey = KeychainHelper.loadGeminiAPIKey()
+        guard !apiKey.isEmpty else {
+            conversationLiveSinkBox.finishAndClear()
+            return
+        }
+
+        let liveModel = settings.geminiLiveModelId
+        let capturedMode = settings.mode
+        let capturedVocab = settings.customVocabulary
+
+        conversationLiveText = ""
+        conversationLiveSessionActive = true
+        conversationLiveForwardTask?.cancel()
+        conversationLiveForwardTask = Task { [weak self] in
+            guard let self else { return }
+            let remoteSink = try await self.geminiLiveClient.beginStreamingSession(
+                apiKey: apiKey,
+                modelId: liveModel,
+                mode: capturedMode,
+                customVocabulary: capturedVocab
+            ) { [weak self] text in
+                Task { @MainActor in
+                    guard let self, self.conversationSM.isActive else { return }
+                    self.conversationLiveText = text
+                }
+            }
+            for await chunk in localStream {
+                remoteSink.yield(chunk)
+            }
+        }
+    }
+
+    private func cancelConversationLiveStream() {
+        conversationLiveSinkBox.finishAndClear()
+        conversationLiveForwardTask?.cancel()
+        conversationLiveForwardTask = nil
+        if conversationLiveSessionActive {
+            conversationLiveSessionActive = false
+            Task { await geminiLiveClient.cancelSession() }
+        }
     }
 
     private func syncConversationState() {
@@ -503,8 +561,16 @@ public final class DictationCoordinator: ObservableObject {
         let geminiModel = settings.geminiCleanupModelId
         let apiKey = KeychainHelper.loadGeminiAPIKey()
 
+        // Close the live PCM stream (if active) so every last chunk flushes before finalizing
+        conversationLiveSinkBox.finishAndClear()
+        let forwardTask = conversationLiveForwardTask
+        conversationLiveForwardTask = nil
+        let hadLiveSession = conversationLiveSessionActive
+        conversationLiveSessionActive = false
+
         conversationEvalTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.conversationLiveText = "" }
             do {
                 let result: ConversationEvaluationResult
                 switch engine {
@@ -520,17 +586,49 @@ public final class DictationCoordinator: ObservableObject {
                     self.engineStatus = await self.acpClient.status
 
                 case .geminiLive:
-                    let evaluated = try await self.conversationEvaluator.evaluateWithGeminiREST(
-                        wavData: segment.wavData,
-                        existingDraft: existingDraft,
-                        mode: mode,
-                        modelId: geminiModel,
-                        customVocabulary: vocab,
-                        apiKey: apiKey
-                    )
-                    result = evaluated.result
-                    if evaluated.resolvedModelId != self.settings.geminiCleanupModelId {
-                        self.settings.geminiCleanupModelId = evaluated.resolvedModelId
+                    var liveTranscript = ""
+                    if hadLiveSession {
+                        if let forwardTask {
+                            try? await forwardTask.value
+                        }
+                        if let finalized = try? await self.geminiLiveClient.finishSession(
+                            mode: mode == .formal ? .smartCleanup : mode,
+                            cleanupModelId: geminiModel,
+                            customVocabulary: vocab,
+                            apiKey: apiKey
+                        ) {
+                            liveTranscript = finalized.trimmingCharacters(in: .whitespacesAndNewlines)
+                        }
+                    }
+
+                    if !liveTranscript.isEmpty {
+                        // Fast text-only decision (~0.3-0.5s) on the live transcript already displayed in HUD!
+                        let decided = try await self.conversationEvaluator.decideOnLiveTranscript(
+                            newTranscript: liveTranscript,
+                            existingDraft: existingDraft,
+                            mode: mode,
+                            modelId: geminiModel,
+                            customVocabulary: vocab,
+                            apiKey: apiKey
+                        )
+                        result = decided.result
+                        if decided.resolvedModelId != self.settings.geminiCleanupModelId {
+                            self.settings.geminiCleanupModelId = decided.resolvedModelId
+                        }
+                    } else {
+                        // Fallback to direct WAV evaluation if live stream produced no text
+                        let evaluated = try await self.conversationEvaluator.evaluateWithGeminiREST(
+                            wavData: segment.wavData,
+                            existingDraft: existingDraft,
+                            mode: mode,
+                            modelId: geminiModel,
+                            customVocabulary: vocab,
+                            apiKey: apiKey
+                        )
+                        result = evaluated.result
+                        if evaluated.resolvedModelId != self.settings.geminiCleanupModelId {
+                            self.settings.geminiCleanupModelId = evaluated.resolvedModelId
+                        }
                     }
                 }
 
@@ -674,6 +772,8 @@ public final class DictationCoordinator: ObservableObject {
         // If Hands-Free Conversation Mode is running, pause it cleanly for this manual single-shot dictation!
         if conversationSM.isActive {
             stopCountdownTimer()
+            cancelConversationLiveStream()
+            conversationLiveText = ""
             let eff = conversationSM.handle(.manualDictationStarted)
             syncConversationState()
             applyConversationEffect(eff)
@@ -1000,11 +1100,26 @@ public final class DictationCoordinator: ObservableObject {
             sinkBox.yield(pcmChunk)
         }
 
+        let convSinkBox = conversationLiveSinkBox
         vadMonitor.onSpeechStarted = { [weak self] in
-            guard let self else { return }
-            let eff = self.conversationSM.handle(.speechDetected)
-            self.syncConversationState()
-            self.applyConversationEffect(eff)
+            // Prepare FIFO stream synchronously BEFORE pre-roll PCM chunks are yielded by VAD!
+            let (localStream, localContinuation) = AsyncStream<Data>.makeStream()
+            convSinkBox.set(localContinuation)
+
+            DispatchQueue.main.async {
+                guard let self else {
+                    convSinkBox.finishAndClear()
+                    return
+                }
+                let eff = self.conversationSM.handle(.speechDetected)
+                self.syncConversationState()
+                self.applyConversationEffect(eff)
+                self.startConversationLiveStreamIfEligible(localStream: localStream)
+            }
+        }
+
+        vadMonitor.onSpeakingPCMChunk = { pcmChunk in
+            convSinkBox.yield(pcmChunk)
         }
 
         vadMonitor.onSegmentComplete = { [weak self] segment in

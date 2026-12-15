@@ -21,6 +21,7 @@ public final class VADAudioMonitor {
     public var maxSegmentSeconds: TimeInterval = 45.0
 
     public var onSpeechStarted: (() -> Void)?
+    public var onSpeakingPCMChunk: ((Data) -> Void)?
     public var onSegmentComplete: ((VADRecordedSegment) -> Void)?
     public var onAudioLevel: ((Float, Bool, TimeInterval) -> Void)?
 
@@ -37,8 +38,10 @@ public final class VADAudioMonitor {
 
     /// 400ms of 16 kHz Int16 mono PCM = 6400 samples * 2 bytes = 12800 bytes
     private let preRollMaxBytes = 12_800
+    private let liveChunkByteThreshold = 3200
     private var preRollBuffer = Data()
     private var activeSegmentPCM = Data()
+    private var livePendingPCM = Data()
 
     public init() {}
 
@@ -114,6 +117,7 @@ public final class VADAudioMonitor {
         speechStartedAt = nil
         lastVoiceDetectedAt = nil
         activeSegmentPCM.removeAll(keepingCapacity: true)
+        livePendingPCM.removeAll(keepingCapacity: true)
         stateLock.unlock()
     }
 
@@ -126,6 +130,7 @@ public final class VADAudioMonitor {
         lastLevelEmitTime = 0
         preRollBuffer.removeAll(keepingCapacity: true)
         activeSegmentPCM.removeAll(keepingCapacity: true)
+        livePendingPCM.removeAll(keepingCapacity: true)
         stateLock.unlock()
     }
 
@@ -176,6 +181,7 @@ public final class VADAudioMonitor {
 
         let now = Date()
         var didStartSpeech = false
+        var liveChunksToEmit: [Data] = []
         var finishedSegment: VADRecordedSegment?
         var shouldEmitLevel = false
         var speakingSnapshot = false
@@ -198,7 +204,11 @@ public final class VADAudioMonitor {
                         lastVoiceDetectedAt = now
                         speechOnsetCandidateAt = nil
                         activeSegmentPCM = preRollBuffer
+                        if !preRollBuffer.isEmpty {
+                            liveChunksToEmit.append(preRollBuffer)
+                        }
                         preRollBuffer.removeAll(keepingCapacity: true)
+                        livePendingPCM.removeAll(keepingCapacity: true)
                         didStartSpeech = true
                     }
                 } else {
@@ -209,6 +219,12 @@ public final class VADAudioMonitor {
             }
         } else {
             activeSegmentPCM.append(pcmData)
+            livePendingPCM.append(pcmData)
+            if livePendingPCM.count >= liveChunkByteThreshold {
+                liveChunksToEmit.append(livePendingPCM)
+                livePendingPCM = Data()
+            }
+
             if avgDb >= silenceReleaseDecibels {
                 lastVoiceDetectedAt = now
             }
@@ -217,6 +233,11 @@ public final class VADAudioMonitor {
             let totalDuration = now.timeIntervalSince(speechStartedAt ?? now)
 
             if silenceElapsed >= silencePauseSeconds || totalDuration >= maxSegmentSeconds {
+                if !livePendingPCM.isEmpty {
+                    liveChunksToEmit.append(livePendingPCM)
+                    livePendingPCM = Data()
+                }
+
                 // Trim excess trailing silence while keeping ~250ms natural tail
                 let bytesPerSecond = 32_000
                 let excessSilenceSec = max(0, silenceElapsed - 0.25)
@@ -252,8 +273,14 @@ public final class VADAudioMonitor {
         stateLock.unlock()
 
         if didStartSpeech {
-            let cb = onSpeechStarted
-            DispatchQueue.main.async { cb?() }
+            // Invoke synchronously so live session sink is created BEFORE pre-roll PCM chunks are yielded!
+            onSpeechStarted?()
+        }
+        if !liveChunksToEmit.isEmpty {
+            let chunkCb = onSpeakingPCMChunk
+            for chunk in liveChunksToEmit {
+                chunkCb?(chunk)
+            }
         }
         if let segment = finishedSegment {
             let cb = onSegmentComplete

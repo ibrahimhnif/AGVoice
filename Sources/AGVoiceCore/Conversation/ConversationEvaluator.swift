@@ -42,6 +42,52 @@ public enum ConversationDecisionParser {
         """
     }
 
+    public static func buildTextDecisionPrompt(
+        existingDraft: String,
+        newTranscript: String,
+        mode: TranscriptionMode,
+        customVocabulary: String
+    ) -> String {
+        let trimmedDraft = existingDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let draftSection = trimmedDraft.isEmpty
+            ? "Existing buffered draft: (none)"
+            : "Existing buffered draft:\n\"\"\"\n\(trimmedDraft)\n\"\"\""
+
+        let styleRule: String
+        switch mode {
+        case .smartCleanup:
+            styleRule = "Keep natural Indonesian/English phrasing, fix minor punctuation/filler leftovers, and resolve any inline self-corrections."
+        case .verbatim:
+            styleRule = "Keep the exact wording intact, only joining with existing draft cleanly."
+        case .formal:
+            styleRule = "Polish into clear, polite professional prose matching the speaker's primary language."
+        }
+
+        let vocab = customVocabulary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let vocabLine = vocab.isEmpty ? "" : "\nCustom vocabulary terms to preserve accurately: \(vocab)."
+
+        return """
+        You are the turn-decision engine for a hands-free voice brainstorming app.
+        Combine the existing buffered draft (if any) with the newly transcribed speech below.
+        \(draftSection)
+
+        New speech transcript:
+        \"\"\"
+        \(newTranscript)
+        \"\"\"
+
+        Style rule: \(styleRule)\(vocabLine)
+
+        Decide ONE action:
+        - "ignore": Only filler/noise/non-message (e.g. "hmm", "oke", "eh").
+        - "hold": Incomplete sentence or mid-thought pause waiting for continuation. Put the merged draft in "transcript".
+        - "send": Complete question, thought, or instruction ready to send (or explicit "kirim"/"send" command). Put the final merged message in "transcript" (remove trailing command word like "kirim sekarang").
+
+        Return ONLY a raw JSON object with NO markdown fences:
+        {"transcript":"...","decision":"send|hold|ignore"}
+        """
+    }
+
     public static func parse(_ rawOutput: String, existingDraft: String = "") -> ConversationEvaluationResult {
         let trimmed = rawOutput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -155,6 +201,99 @@ public actor ConversationEvaluator {
             )
             return (res, fallback)
         }
+    }
+
+    /// Fast text-only turn-decision (~0.3-0.5s) after Gemini Live has already streamed the transcript in real time.
+    public func decideOnLiveTranscript(
+        newTranscript: String,
+        existingDraft: String,
+        mode: TranscriptionMode,
+        modelId: String,
+        customVocabulary: String,
+        apiKey: String
+    ) async throws -> (result: ConversationEvaluationResult, resolvedModelId: String) {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw GeminiLiveError.missingAPIKey
+        }
+
+        let initialModel = GeminiLiveProtocol.stripModelsPrefix(
+            modelId.isEmpty ? AppSettings.defaultGeminiCleanupModelId : modelId
+        )
+
+        let prompt = ConversationDecisionParser.buildTextDecisionPrompt(
+            existingDraft: existingDraft,
+            newTranscript: newTranscript,
+            mode: mode,
+            customVocabulary: customVocabulary
+        )
+
+        do {
+            let res = try await callGeminiTextDecision(prompt: prompt, existingDraft: existingDraft, modelId: initialModel, apiKey: trimmedKey)
+            return (res, initialModel)
+        } catch GeminiLiveError.httpError(404, _) {
+            let discovered = try await GeminiLiveClient().discoverModels(apiKey: trimmedKey)
+            guard let fallback = discovered.cleanupModels.first?.modelId, fallback != initialModel else {
+                throw GeminiLiveError.httpError(404, "Model '\(initialModel)' not found and no fallback model available.")
+            }
+            let res = try await callGeminiTextDecision(prompt: prompt, existingDraft: existingDraft, modelId: fallback, apiKey: trimmedKey)
+            return (res, fallback)
+        }
+    }
+
+    private func callGeminiTextDecision(
+        prompt: String,
+        existingDraft: String,
+        modelId: String,
+        apiKey: String
+    ) async throws -> ConversationEvaluationResult {
+        let cleanModel = GeminiLiveProtocol.stripModelsPrefix(modelId)
+        var components = URLComponents(
+            string: "https://generativelanguage.googleapis.com/v1beta/models/\(cleanModel):generateContent"
+        )
+        components?.queryItems = [URLQueryItem(name: "key", value: apiKey)]
+        guard let url = components?.url else {
+            throw GeminiLiveError.invalidURL
+        }
+
+        let body: [String: Any] = [
+            "contents": [
+                [
+                    "role": "user",
+                    "parts": [["text": prompt]]
+                ]
+            ],
+            "generationConfig": [
+                "temperature": 0.1,
+                "responseMimeType": "application/json"
+            ]
+        ]
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw GeminiLiveError.connectionFailed("Invalid HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let cleanErr = extractErrorMessage(from: data) ?? "Model \(cleanModel) error"
+            throw GeminiLiveError.httpError(http.statusCode, cleanErr)
+        }
+
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let candidates = obj["candidates"] as? [[String: Any]],
+              let first = candidates.first,
+              let content = first["content"] as? [String: Any],
+              let parts = content["parts"] as? [[String: Any]] else {
+            return ConversationEvaluationResult(transcript: existingDraft, decision: .ignore)
+        }
+
+        let text = parts.compactMap { $0["text"] as? String }.joined()
+        return ConversationDecisionParser.parse(text, existingDraft: existingDraft)
     }
 
     private func callGeminiGenerateContent(

@@ -64,6 +64,11 @@ public final class FloatingHUDController {
             .sink { [weak self] _ in self?.updatePanel() }
             .store(in: &cancellables)
 
+        coordinator.$conversationLiveText
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updatePanel() }
+            .store(in: &cancellables)
+
         coordinator.settings.$alwaysShowFloatingPill
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updatePanel() }
@@ -97,7 +102,7 @@ public final class FloatingHUDController {
             switch conv {
             case .buffering, .countdown, .targetLost:
                 targetSize = Self.expandedPreviewSize
-            case .speaking(let draft) where !draft.isEmpty:
+            case .speaking(let draft) where !draft.isEmpty || !coordinator.conversationLiveText.isEmpty:
                 targetSize = Self.expandedPreviewSize
             default:
                 targetSize = Self.conversationCompactSize
@@ -276,9 +281,12 @@ private struct FloatingHUDView: View {
             }
 
         case .speaking(let draft):
+            let live = coordinator.conversationLiveText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let combinedPreview = draft.isEmpty ? live : (live.isEmpty ? "Draft: \(draft)" : "\(draft) \(live)")
+
             VStack(spacing: 6) {
-                if !draft.isEmpty {
-                    previewCard("Draft: \(draft)")
+                if !combinedPreview.isEmpty {
+                    previewCard(combinedPreview)
                 }
                 pillContainer(borderColor: Color.red.opacity(0.55)) {
                     HStack(spacing: 9) {
