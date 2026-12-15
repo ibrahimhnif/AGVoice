@@ -520,7 +520,7 @@ public final class DictationCoordinator: ObservableObject {
                     self.engineStatus = await self.acpClient.status
 
                 case .geminiLive:
-                    result = try await self.conversationEvaluator.evaluateWithGeminiREST(
+                    let evaluated = try await self.conversationEvaluator.evaluateWithGeminiREST(
                         wavData: segment.wavData,
                         existingDraft: existingDraft,
                         mode: mode,
@@ -528,6 +528,10 @@ public final class DictationCoordinator: ObservableObject {
                         customVocabulary: vocab,
                         apiKey: apiKey
                     )
+                    result = evaluated.result
+                    if evaluated.resolvedModelId != self.settings.geminiCleanupModelId {
+                        self.settings.geminiCleanupModelId = evaluated.resolvedModelId
+                    }
                 }
 
                 guard !Task.isCancelled else { return }

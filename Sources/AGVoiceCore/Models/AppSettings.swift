@@ -5,7 +5,7 @@ import ServiceManagement
 public final class AppSettings: ObservableObject {
     public static let defaultModelId = "gemini-4-hydrogen-low"
     public static let defaultGeminiLiveModelId = "gemini-transcribe-live-1"
-    public static let defaultGeminiCleanupModelId = "gemini-2.5-flash"
+    public static let defaultGeminiCleanupModelId = "gemini-3.8-flash"
 
     private let defaults: UserDefaults
 

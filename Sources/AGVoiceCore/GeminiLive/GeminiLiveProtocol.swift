@@ -212,7 +212,17 @@ public enum GeminiLiveProtocol {
             }
             if methods.contains("generateContent") {
                 let lower = modelId.lowercased()
-                if lower.contains("flash") && !lower.contains("tts") && !lower.contains("image") && !lower.contains("audio") && !lower.contains("transcribe") {
+                let isGeminiTextAudioModel = lower.hasPrefix("gemini-")
+                    && !lower.contains("tts")
+                    && !lower.contains("image")
+                    && !lower.contains("imagen")
+                    && !lower.contains("veo")
+                    && !lower.contains("embedding")
+                    && !lower.contains("aqa")
+                    && !lower.contains("transcribe")
+                    && !lower.contains("live")
+                    && !lower.contains("robotics")
+                if isGeminiTextAudioModel {
                     cleanup.append(ACPModelInfo(modelId: modelId, name: "\(displayName) (\(modelId))"))
                 }
             }
@@ -247,10 +257,15 @@ public enum GeminiLiveProtocol {
     private static func cleanupPriorityScore(_ id: String) -> Int {
         let lower = id.lowercased()
         var score = 0
-        if lower.contains("gemini-2.5-flash") && !lower.contains("lite") { score += 40 }
-        if lower.contains("gemini-3") { score += 45 }
-        if lower.contains("gemini-4") { score += 50 }
-        if lower.contains("lite") { score += 20 }
+        if lower.contains("gemini-4") { score += 70 }
+        else if lower.contains("gemini-3.8") { score += 65 }
+        else if lower.contains("gemini-3.7") { score += 60 }
+        else if lower.contains("gemini-3") { score += 55 }
+        else if lower.contains("gemini-2.5") { score += 40 }
+        else if lower.contains("gemini-2.0") { score += 25 }
+        if lower.contains("flash") { score += 25 }
+        if lower.contains("hydrogen") || lower.contains("lite") { score += 15 }
+        if lower.contains("pro") { score -= 10 }
         if lower.contains("preview") || lower.contains("exp") { score -= 5 }
         return score
     }

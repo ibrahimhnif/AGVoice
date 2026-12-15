@@ -111,6 +111,7 @@ public actor ConversationEvaluator {
     }
 
     /// Evaluates a WAV audio segment directly via Gemini REST API (fast ~0.8-1.5s, 0 cost while silent).
+    /// Automatically recovers from HTTP 404 (retired/unavailable model) by discovering an active model once.
     public func evaluateWithGeminiREST(
         wavData: Data,
         existingDraft: String,
@@ -118,19 +119,57 @@ public actor ConversationEvaluator {
         modelId: String,
         customVocabulary: String,
         apiKey: String
-    ) async throws -> ConversationEvaluationResult {
+    ) async throws -> (result: ConversationEvaluationResult, resolvedModelId: String) {
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
             throw GeminiLiveError.missingAPIKey
         }
 
-        let cleanModel = GeminiLiveProtocol.stripModelsPrefix(
+        let initialModel = GeminiLiveProtocol.stripModelsPrefix(
             modelId.isEmpty ? AppSettings.defaultGeminiCleanupModelId : modelId
         )
+
+        do {
+            let res = try await callGeminiGenerateContent(
+                wavData: wavData,
+                existingDraft: existingDraft,
+                mode: mode,
+                modelId: initialModel,
+                customVocabulary: customVocabulary,
+                apiKey: trimmedKey
+            )
+            return (res, initialModel)
+        } catch GeminiLiveError.httpError(404, _) {
+            // Self-heal: discover currently available generateContent models on this account and retry once
+            let discovered = try await GeminiLiveClient().discoverModels(apiKey: trimmedKey)
+            guard let fallback = discovered.cleanupModels.first?.modelId, fallback != initialModel else {
+                throw GeminiLiveError.httpError(404, "Model '\(initialModel)' not found and no fallback model available.")
+            }
+            let res = try await callGeminiGenerateContent(
+                wavData: wavData,
+                existingDraft: existingDraft,
+                mode: mode,
+                modelId: fallback,
+                customVocabulary: customVocabulary,
+                apiKey: trimmedKey
+            )
+            return (res, fallback)
+        }
+    }
+
+    private func callGeminiGenerateContent(
+        wavData: Data,
+        existingDraft: String,
+        mode: TranscriptionMode,
+        modelId: String,
+        customVocabulary: String,
+        apiKey: String
+    ) async throws -> ConversationEvaluationResult {
+        let cleanModel = GeminiLiveProtocol.stripModelsPrefix(modelId)
         var components = URLComponents(
             string: "https://generativelanguage.googleapis.com/v1beta/models/\(cleanModel):generateContent"
         )
-        components?.queryItems = [URLQueryItem(name: "key", value: trimmedKey)]
+        components?.queryItems = [URLQueryItem(name: "key", value: apiKey)]
         guard let url = components?.url else {
             throw GeminiLiveError.invalidURL
         }
@@ -175,8 +214,8 @@ public actor ConversationEvaluator {
             throw GeminiLiveError.connectionFailed("Invalid HTTP response")
         }
         guard (200..<300).contains(http.statusCode) else {
-            let msg = String(data: data, encoding: .utf8) ?? "Request failed"
-            throw GeminiLiveError.httpError(http.statusCode, msg)
+            let cleanErr = extractErrorMessage(from: data) ?? "Model \(cleanModel) error"
+            throw GeminiLiveError.httpError(http.statusCode, cleanErr)
         }
 
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -189,5 +228,14 @@ public actor ConversationEvaluator {
 
         let text = parts.compactMap { $0["text"] as? String }.joined()
         return ConversationDecisionParser.parse(text, existingDraft: existingDraft)
+    }
+
+    private func extractErrorMessage(from data: Data) -> String? {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let err = obj["error"] as? [String: Any],
+              let msg = err["message"] as? String else {
+            return nil
+        }
+        return msg
     }
 }
