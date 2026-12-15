@@ -23,6 +23,10 @@ public final class AppSettings: ObservableObject {
         static let alwaysShowFloatingPill = "agvoice.alwaysShowFloatingPill"
         static let customVocabulary = "agvoice.customVocabulary"
         static let agyExecutablePath = "agvoice.agyExecutablePath"
+        static let conversationSilenceSeconds = "agvoice.conversationSilenceSeconds"
+        static let conversationCountdownSeconds = "agvoice.conversationCountdownSeconds"
+        static let conversationAutoEnter = "agvoice.conversationAutoEnter"
+        static let conversationTypingGuard = "agvoice.conversationTypingGuard"
     }
 
     @Published public var engine: TranscriptionEngine {
@@ -81,6 +85,22 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(agyExecutablePath, forKey: Keys.agyExecutablePath) }
     }
 
+    @Published public var conversationSilenceSeconds: TimeInterval {
+        didSet { defaults.set(conversationSilenceSeconds, forKey: Keys.conversationSilenceSeconds) }
+    }
+
+    @Published public var conversationCountdownSeconds: TimeInterval {
+        didSet { defaults.set(conversationCountdownSeconds, forKey: Keys.conversationCountdownSeconds) }
+    }
+
+    @Published public var conversationAutoEnter: Bool {
+        didSet { defaults.set(conversationAutoEnter, forKey: Keys.conversationAutoEnter) }
+    }
+
+    @Published public var conversationTypingGuard: Bool {
+        didSet { defaults.set(conversationTypingGuard, forKey: Keys.conversationTypingGuard) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -118,6 +138,15 @@ public final class AppSettings: ObservableObject {
         self.alwaysShowFloatingPill = defaults.object(forKey: Keys.alwaysShowFloatingPill) as? Bool ?? true
         self.customVocabulary = defaults.string(forKey: Keys.customVocabulary) ?? ""
         self.agyExecutablePath = defaults.string(forKey: Keys.agyExecutablePath) ?? ""
+
+        let storedSilence = defaults.double(forKey: Keys.conversationSilenceSeconds)
+        self.conversationSilenceSeconds = storedSilence > 0 ? storedSilence : 1.30
+
+        let storedCountdown = defaults.double(forKey: Keys.conversationCountdownSeconds)
+        self.conversationCountdownSeconds = storedCountdown > 0 ? storedCountdown : 1.50
+
+        self.conversationAutoEnter = defaults.object(forKey: Keys.conversationAutoEnter) as? Bool ?? true
+        self.conversationTypingGuard = defaults.object(forKey: Keys.conversationTypingGuard) as? Bool ?? true
     }
 
     public var launchAtLoginEnabled: Bool {

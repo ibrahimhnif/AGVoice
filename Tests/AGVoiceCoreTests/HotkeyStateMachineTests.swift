@@ -26,16 +26,30 @@ final class HotkeyStateMachineTests: XCTestCase {
         XCTAssertEqual(sm.handle(.shortcutDown(t0)), .startRecording)
         // Release after 120ms (< 300ms): stays recording in toggle mode
         XCTAssertEqual(sm.handle(.shortcutUp(t0.addingTimeInterval(0.12))), .none)
-        XCTAssertEqual(sm.state, .recordingToggle)
         XCTAssertTrue(sm.isRecording)
 
-        // Second press stops and transcribes
+        // Second press after double-tap window stops and transcribes
         XCTAssertEqual(sm.handle(.shortcutDown(t0.addingTimeInterval(3.0))), .stopAndTranscribe)
         XCTAssertEqual(sm.state, .idle)
         XCTAssertFalse(sm.isRecording)
 
         // Release after stopping is a no-op
         XCTAssertEqual(sm.handle(.shortcutUp(t0.addingTimeInterval(3.1))), .none)
+    }
+
+    func testDoubleTapWithinWindowTogglesConversationMode() {
+        var sm = HotkeyStateMachine(holdThresholdSeconds: 0.30, doubleTapWindowSeconds: 0.38)
+        let t0 = Date(timeIntervalSince1970: 2500)
+
+        // Tap 1 down & quick release
+        XCTAssertEqual(sm.handle(.shortcutDown(t0)), .startRecording)
+        XCTAssertEqual(sm.handle(.shortcutUp(t0.addingTimeInterval(0.08))), .none)
+        XCTAssertTrue(sm.isRecording)
+
+        // Tap 2 within 380ms -> toggles conversation mode instead of stopping dictation
+        XCTAssertEqual(sm.handle(.shortcutDown(t0.addingTimeInterval(0.24))), .toggleConversationMode)
+        XCTAssertEqual(sm.state, .idle)
+        XCTAssertFalse(sm.isRecording)
     }
 
     func testEscapeCancelsBothPressingAndToggleModes() {

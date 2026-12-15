@@ -33,7 +33,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: rootView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 520),
+            contentRect: NSRect(x: 0, y: 0, width: 550, height: 590),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -90,7 +90,7 @@ private struct SettingsRootView: View {
                 .tag(SettingsTab.permissions)
         }
         .padding(16)
-        .frame(width: 540, height: 520)
+        .frame(width: 550, height: 590)
     }
 }
 
@@ -145,6 +145,33 @@ private struct GeneralSettingsTab: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+            }
+
+            Section("Hands-Free Live Chat (Pinned Target)") {
+                Toggle("Auto-press Enter when sending to pinned textbox", isOn: $settings.conversationAutoEnter)
+                Toggle("Typing guard (hold send while typing in another app)", isOn: $settings.conversationTypingGuard)
+
+                HStack {
+                    Text("Silence Pause Before Evaluating")
+                    Spacer()
+                    Text(String(format: "%.1f s", settings.conversationSilenceSeconds))
+                        .monospacedDigit()
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $settings.conversationSilenceSeconds, in: 0.8...2.5, step: 0.1)
+
+                HStack {
+                    Text("Auto-Send Countdown")
+                    Spacer()
+                    Text(String(format: "%.1f s", settings.conversationCountdownSeconds))
+                        .monospacedDigit()
+                        .foregroundColor(.secondary)
+                }
+                Slider(value: $settings.conversationCountdownSeconds, in: 0.5...3.0, step: 0.25)
+
+                Text("Double-tap \(settings.shortcut.displayString) in any textbox to Pin & start hands-free brainstorming. Single-press \(settings.shortcut.displayString) anytime to dictate into another app.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
 
             Section("Behavior") {

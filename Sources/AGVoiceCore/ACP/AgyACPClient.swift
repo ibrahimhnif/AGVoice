@@ -150,6 +150,23 @@ public actor AgyACPClient {
         customVocabulary: String = "",
         timeoutSeconds: TimeInterval = 35.0
     ) async throws -> String {
+        let promptText = PromptBuilder.buildPrompt(mode: mode, customVocabulary: customVocabulary)
+        return try await transcribeWithCustomPrompt(
+            audioData: audioData,
+            mimeType: mimeType,
+            prompt: promptText,
+            modelId: modelId,
+            timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    public func transcribeWithCustomPrompt(
+        audioData: Data,
+        mimeType: String,
+        prompt: String,
+        modelId: String,
+        timeoutSeconds: TimeInterval = 35.0
+    ) async throws -> String {
         try await ensureConnected()
 
         let session = try await createSession()
@@ -173,7 +190,6 @@ public actor AgyACPClient {
                 )
             }
 
-            let promptText = PromptBuilder.buildPrompt(mode: mode, customVocabulary: customVocabulary)
             let audioBase64 = audioData.base64EncodedString()
 
             _ = try await sendRequest(
@@ -188,7 +204,7 @@ public actor AgyACPClient {
                         ],
                         [
                             "type": "text",
-                            "text": promptText
+                            "text": prompt
                         ]
                     ]
                 ],

@@ -4,7 +4,7 @@ public struct HotkeyStateMachine: Sendable {
     public enum State: Equatable, Sendable {
         case idle
         case pressing(startedAt: Date)
-        case recordingToggle
+        case recordingToggle(enteredAt: Date)
     }
 
     public enum Event: Equatable, Sendable {
@@ -19,13 +19,19 @@ public struct HotkeyStateMachine: Sendable {
         case startRecording
         case stopAndTranscribe
         case cancelRecording
+        case toggleConversationMode
     }
 
     public private(set) var state: State = .idle
     public var holdThresholdSeconds: TimeInterval
+    public var doubleTapWindowSeconds: TimeInterval
 
-    public init(holdThresholdSeconds: TimeInterval = 0.30) {
+    public init(
+        holdThresholdSeconds: TimeInterval = 0.30,
+        doubleTapWindowSeconds: TimeInterval = 0.38
+    ) {
         self.holdThresholdSeconds = holdThresholdSeconds
+        self.doubleTapWindowSeconds = doubleTapWindowSeconds
     }
 
     public var isRecording: Bool {
@@ -59,7 +65,7 @@ public struct HotkeyStateMachine: Sendable {
                 state = .idle
                 return .stopAndTranscribe
             } else {
-                state = .recordingToggle
+                state = .recordingToggle(enteredAt: now)
                 return .none
             }
 
@@ -71,8 +77,12 @@ public struct HotkeyStateMachine: Sendable {
             state = .idle
             return .stopAndTranscribe
 
-        case (.recordingToggle, .shortcutDown):
+        case (.recordingToggle(let enteredAt), .shortcutDown(let now)):
+            let sinceToggle = now.timeIntervalSince(enteredAt)
             state = .idle
+            if sinceToggle <= doubleTapWindowSeconds + 1e-6 {
+                return .toggleConversationMode
+            }
             return .stopAndTranscribe
 
         case (.recordingToggle, .shortcutUp):

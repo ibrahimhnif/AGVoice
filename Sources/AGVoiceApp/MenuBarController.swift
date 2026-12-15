@@ -44,6 +44,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateIcon() }
             .store(in: &cancellables)
+
+        coordinator.$conversationState
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
     }
 
     private func updateIcon() {
@@ -60,7 +65,22 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             symbolName = "ellipsis.circle.fill"
             tintColor = .systemBlue
         default:
-            if coordinator.settings.engine == .geminiLive {
+            if coordinator.isConversationActive {
+                switch coordinator.conversationState {
+                case .speaking:
+                    symbolName = "waveform.circle.fill"
+                    tintColor = .systemRed
+                case .countdown:
+                    symbolName = "paperplane.circle.fill"
+                    tintColor = .systemOrange
+                case .paused, .pausedByManual:
+                    symbolName = "pause.circle.fill"
+                    tintColor = .systemYellow
+                default:
+                    symbolName = "pin.circle.fill"
+                    tintColor = .systemGreen
+                }
+            } else if coordinator.settings.engine == .geminiLive {
                 symbolName = coordinator.hasGeminiAPIKey ? "mic.fill" : "exclamationmark.triangle"
                 tintColor = coordinator.hasGeminiAPIKey ? nil : .systemOrange
             } else if case .error = coordinator.engineStatus {
@@ -119,13 +139,40 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         statusEntry.isEnabled = false
         menu.addItem(statusEntry)
 
-        // 2. Manual Start / Stop Dictation
+        // 2. Manual Start / Stop Dictation & Hands-Free Conversation Mode
         let actionTitle = coordinator.isRecording
             ? "Stop & Transcribe"
             : "Start Dictation (\(coordinator.settings.shortcut.displayString))"
         let toggleItem = NSMenuItem(title: actionTitle, action: #selector(handleToggleDictation), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
+
+        let convTitle: String
+        if coordinator.isConversationActive {
+            let target = coordinator.pinnedTargetName ?? "Target"
+            convTitle = "Stop Live Chat (📌 \(target))"
+        } else {
+            convTitle = "Start Live Chat (2× \(coordinator.settings.shortcut.displayString))"
+        }
+        let convItem = NSMenuItem(title: convTitle, action: #selector(handleToggleConversation), keyEquivalent: "")
+        convItem.target = self
+        menu.addItem(convItem)
+
+        if coordinator.isConversationActive {
+            let isPaused: Bool
+            if case .paused = coordinator.conversationState { isPaused = true } else { isPaused = false }
+            let pauseItem = NSMenuItem(
+                title: isPaused ? "Resume Live Chat" : "Pause Live Chat",
+                action: #selector(handlePauseResumeConversation),
+                keyEquivalent: ""
+            )
+            pauseItem.target = self
+            menu.addItem(pauseItem)
+
+            let repinItem = NSMenuItem(title: "Re-pin Focused Textbox", action: #selector(handleRepinTarget), keyEquivalent: "")
+            repinItem.target = self
+            menu.addItem(repinItem)
+        }
 
         menu.addItem(.separator())
 
@@ -236,6 +283,22 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleDictation() {
         coordinator.toggleManualRecording()
+    }
+
+    @objc private func handleToggleConversation() {
+        coordinator.toggleConversationMode()
+    }
+
+    @objc private func handlePauseResumeConversation() {
+        if case .paused = coordinator.conversationState {
+            coordinator.resumeConversation()
+        } else {
+            coordinator.pauseConversation()
+        }
+    }
+
+    @objc private func handleRepinTarget() {
+        coordinator.repinConversationTarget()
     }
 
     @objc private func handleSelectEngine(_ sender: NSMenuItem) {
