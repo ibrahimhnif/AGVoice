@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AGVoice</string>
+    <string name="ime_name">AGVoice Voice Keyboard</string>
+    <string name="ime_subtype_voice">AGVoice (ID / EN)</string>
+    <string name="accessibility_service_label">AGVoice Auto-Inject</string>
+    <string name="accessibility_service_description">Allows AGVoice Floating Pill to insert transcribed speech directly into the currently focused text box in any app. No screen content is uploaded or logged.</string>
+    <string name="notif_channel_name">AGVoice Floating Pill</string>
+    <string name="notif_channel_desc">Keeps AGVoice floating dictation pill and microphone streaming active.</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle outer ring -->
+    <path
+        android:fillColor="#1C2230"
+        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z" />
+    <!-- Waveform bars representing AGVoice -->
+    <path
+        android:fillColor="#FF5A5F"
+        android:pathData="M34,46 L39,46 C40.1,46 41,46.9 41,48 L41,60 C41,61.1 40.1,62 39,62 L34,62 C32.9,62 32,61.1 32,60 L32,48 C32,46.9 32.9,46 34,46 Z" />
+    <path
+        android:fillColor="#FF7A7E"
+        android:pathData="M44,37 L49,37 C50.1,37 51,37.9 51,39 L51,69 C51,70.1 50.1,71 49,71 L44,71 C42.9,71 42,70.1 42,69 L42,39 C42,37.9 42.9,37 44,37 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,31 L59,31 C60.1,31 61,31.9 61,33 L61,75 C61,76.1 60.1,77 59,77 L54,77 C52.9,77 52,76.1 52,75 L52,33 C52,31.9 52.9,31 54,31 Z" />
+    <path
+        android:fillColor="#7AA7FF"
+        android:pathData="M64,41 L69,41 C70.1,41 71,41.9 71,43 L71,65 C71,66.1 70.1,67 69,67 L64,67 C62.9,67 62,66.1 62,65 L62,43 C62,41.9 62.9,41 64,41 Z" />
+    <path
+        android:fillColor="#4F8CFF"
+        android:pathData="M74,48 L77,48 C78.1,48 79,48.9 79,50 L79,58 C79,59.1 78.1,60 77,60 L74,60 C72.9,60 72,59.1 72,58 L72,50 C72,48.9 72.9,48 74,48 Z" />
+</vector>

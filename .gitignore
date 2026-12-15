@@ -3,3 +3,13 @@
 build/
 *.xcodeproj
 .DS_Store
+
+# Android
+android/.gradle/
+android/.idea/
+android/local.properties
+android/**/build/
+android/*.iml
+android/**/*.iml
+android/captures/
+android/.cxx/

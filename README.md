@@ -42,6 +42,19 @@ Native macOS menu bar voice-to-text dictation app powered by **Google Antigravit
 
 ---
 
+## Install on Android (Floating Pill + Voice Keyboard)
+
+AGVoice Android lives in [`android/`](android/) and runs directly against **Gemini Live API (`gemini-transcribe-live-1`)** using your own Gemini API key (stored encrypted in Android Keystore).
+
+- **Two Input Modes Included:**
+  - **Floating Pill Overlay**: Draggable pill over any app (`Tap` = toggle, `Hold` = push-to-talk) with live waveform, interim transcript preview, and auto-inject via Accessibility Service (clipboard fallback included).
+  - **AGVoice Voice Keyboard (IME)**: Native voice keyboard you can switch to from Gboard anytime — commits text directly into any input box without requiring Overlay or Accessibility permissions.
+- **How to get the APK:**
+  - Push to `main` (or manually trigger the **Android CI & APK Build** GitHub Actions workflow) and download **`AGVoice-Android-APK`** from the workflow Artifacts, or download `AGVoice-vX.Y.Z-Android.apk` from GitHub Releases.
+  - Install the `.apk` on Android 8.0+ (API 26+). On Android 13+, if enabling **Auto-Inject (Accessibility)** for the Floating Pill, open **App Info → ⋮ → Allow restricted settings** once first.
+
+---
+
 ## Build From Source
 
 Requirements: macOS 14+ and Xcode / Swift 5.10+.
