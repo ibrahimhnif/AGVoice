@@ -12,6 +12,11 @@ Native macOS menu bar voice-to-text dictation app powered by **Google Antigravit
   - **Tap < 300ms** → Toggle (tap once to start, tap again to stop)
   - **`Esc`** while recording → cancel immediately
   - **Chord guard** → pressing a solo modifier together with another key (e.g. `Ctrl + C`) cancels dictation without interfering with normal shortcuts.
+- **Hands-Free Live Chat Mode (Pinned Target + Smart Auto-Enter)**:
+  - **Pin any textbox** (Antigravity, ChatGPT, Claude, Slack, etc.) with a **custom Pin shortcut** (e.g. `Right ⌥`, `Fn`, or combo) or **Double-tap `Right ⌃`** (toggleable in Settings).
+  - Switch freely to other apps while talking — local **VAD** (`0` network cost while silent, 400ms pre-roll) streams real-time **Gemini Live** preview to the HUD, runs a **0ms local fast-path + 1-token `MINIMAL`-thinking classifier** (`send` / `hold` / `ignore`), respects a **Typing Guard** & 1.0s cancellable countdown, and **Quick-Bounces** `Cmd + V` + `Enter` straight into your pinned textbox before returning focus to your current app.
+  - Pressing your normal dictation hotkey (`Right ⌃`) in another app automatically pauses Live Chat, dictates at your current cursor, and resumes Live Chat afterward.
+- **0ms Local Indonesian & English Disfluency Scrubber**: Automatically strips lingering verbal fillers (`ee`, `eh`, `anu`, `umm`, `uh`, `hmm`) and accidental word stutters without adding API latency (disabled in Verbatim mode).
 - **3 Transcription Modes**:
   - **Smart Clean-up** (default): Removes verbal fillers, fixes punctuation & capitalization, handles self-corrections, preserves natural multilingual / Indonesian-English code-switching.
   - **Verbatim**: Literal word-for-word transcription.
