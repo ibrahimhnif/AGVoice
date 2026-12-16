@@ -33,13 +33,9 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Run unit tests
+      - name: Run unit tests & build installable Android APK
         working-directory: android
-        run: gradle testDebugUnitTest --stacktrace
-
-      - name: Build installable Android APK
-        working-directory: android
-        run: gradle assembleRelease --stacktrace
+        run: gradle testDebugUnitTest assembleRelease --stacktrace
 
       - name: Rename APK artifact
         run: |

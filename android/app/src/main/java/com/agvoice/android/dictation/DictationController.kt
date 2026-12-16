@@ -12,6 +12,7 @@ import android.os.VibratorManager
 import androidx.core.content.ContextCompat
 import com.agvoice.android.audio.LiveAudioStreamer
 import com.agvoice.android.core.GeminiLiveClient
+import com.agvoice.android.core.SendTriggerParser
 import com.agvoice.android.data.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,7 @@ import kotlinx.coroutines.launch
  */
 enum class DeliveryResult {
     INSERTED,
+    SENT,
     COPIED_ONLY,
     FAILED
 }
@@ -44,7 +46,7 @@ class DictationController(
     val state: StateFlow<DictationState> = _state.asStateFlow()
 
     private var activeSource: DictationSource? = null
-    private var activeDeliveryHandler: ((String) -> DeliveryResult)? = null
+    private var activeDeliveryHandler: ((text: String, shouldAutoSend: Boolean) -> DeliveryResult)? = null
     private var finishJob: Job? = null
     private var bannerDismissJob: Job? = null
 
@@ -54,7 +56,7 @@ class DictationController(
 
     fun startDictation(
         source: DictationSource,
-        onDeliverText: (String) -> DeliveryResult
+        onDeliverText: (text: String, shouldAutoSend: Boolean) -> DeliveryResult
     ): Boolean {
         if (_state.value.isBusy) return false
 
@@ -155,7 +157,7 @@ class DictationController(
 
         finishJob = scope.launch {
             try {
-                val finalText = geminiClient.finishSession(
+                val rawFinalText = geminiClient.finishSession(
                     mode = mode,
                     cleanupModelId = cleanupModelId,
                     customVocabulary = vocab,
@@ -165,29 +167,47 @@ class DictationController(
                 activeSource = null
                 activeDeliveryHandler = null
 
-                if (finalText.isEmpty()) {
+                if (rawFinalText.isEmpty()) {
                     _state.value = DictationState.Idle
                     return@launch
                 }
 
-                settings.addHistoryItem(
-                    text = finalText,
-                    mode = mode,
-                    durationSeconds = stats.durationSeconds
+                val parsed = SendTriggerParser.parse(
+                    transcript = rawFinalText,
+                    autoSendEnabled = settings.autoSendEnabled,
+                    voiceTriggerEnabled = settings.voiceSendTriggerEnabled
                 )
 
-                val outcome = deliveryHandler?.invoke(finalText) ?: DeliveryResult.FAILED
+                val finalText = parsed.text
+                if (finalText.isEmpty() && !parsed.shouldAutoSend) {
+                    _state.value = DictationState.Idle
+                    return@launch
+                }
+
+                if (finalText.isNotEmpty()) {
+                    settings.addHistoryItem(
+                        text = finalText,
+                        mode = mode,
+                        durationSeconds = stats.durationSeconds
+                    )
+                }
+
+                val outcome = deliveryHandler?.invoke(finalText, parsed.shouldAutoSend) ?: DeliveryResult.FAILED
+                val displayText = finalText.ifEmpty { "Sent" }
                 when (outcome) {
+                    DeliveryResult.SENT -> {
+                        showResultBanner(displayText, copiedOnly = false, autoSent = true)
+                    }
                     DeliveryResult.INSERTED -> {
-                        showResultBanner(finalText, copiedOnly = false)
+                        showResultBanner(displayText, copiedOnly = false, autoSent = false)
                     }
                     DeliveryResult.COPIED_ONLY -> {
-                        showResultBanner(finalText, copiedOnly = true)
+                        showResultBanner(displayText, copiedOnly = true, autoSent = false)
                     }
                     DeliveryResult.FAILED -> {
-                        if (settings.copyToClipboardFallback) {
+                        if (finalText.isNotEmpty() && settings.copyToClipboardFallback) {
                             copyToClipboard(finalText)
-                            showResultBanner(finalText, copiedOnly = true)
+                            showResultBanner(finalText, copiedOnly = true, autoSent = false)
                         } else {
                             showError("Tidak ada kolom teks aktif.")
                         }
@@ -219,8 +239,12 @@ class DictationController(
         cm.setPrimaryClip(ClipData.newPlainText("AGVoice", text))
     }
 
-    private fun showResultBanner(text: String, copiedOnly: Boolean) {
-        _state.value = DictationState.ResultBanner(text = text, copiedOnly = copiedOnly)
+    private fun showResultBanner(text: String, copiedOnly: Boolean, autoSent: Boolean) {
+        _state.value = DictationState.ResultBanner(
+            text = text,
+            copiedOnly = copiedOnly,
+            autoSent = autoSent
+        )
         bannerDismissJob?.cancel()
         bannerDismissJob = scope.launch {
             delay(if (copiedOnly) 2200L else 1400L)

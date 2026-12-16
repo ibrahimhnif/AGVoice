@@ -124,13 +124,12 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
-      - name: Run Android unit tests
+      - name: Run Android unit tests & build APK
         working-directory: android
-        run: gradle testDebugUnitTest --stacktrace
-
-      - name: Build Android APK
-        working-directory: android
-        run: gradle assembleRelease -PversionName="${{ steps.meta.outputs.version }}" --stacktrace
+        run: |
+          IFS='.' read -r MAJ MIN PAT <<< "${{ steps.meta.outputs.version }}"
+          VCODE=$(( ${MAJ:-1} * 10000 + ${MIN:-0} * 100 + ${PAT:-0} ))
+          gradle testDebugUnitTest assembleRelease -PversionName="${{ steps.meta.outputs.version }}" -PversionCode="$VCODE" --stacktrace
 
       - name: Upload Android APK to GitHub Release
         env:

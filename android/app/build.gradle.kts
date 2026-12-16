@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName: String = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.0.0"
-val appVersionCode: Int = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 1
+val appVersionName: String = (project.findProperty("versionName") as? String)?.takeIf { it.isNotBlank() } ?: "1.2.1"
+val appVersionCode: Int = (project.findProperty("versionCode") as? String)?.toIntOrNull() ?: 2
 
 android {
     namespace = "com.agvoice.android"

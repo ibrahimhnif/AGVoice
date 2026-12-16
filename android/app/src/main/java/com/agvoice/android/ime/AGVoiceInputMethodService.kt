@@ -25,6 +25,7 @@ import com.agvoice.android.R
 import com.agvoice.android.dictation.DeliveryResult
 import com.agvoice.android.dictation.DictationSource
 import com.agvoice.android.dictation.DictationState
+import com.agvoice.android.service.AGVoiceAccessibilityService
 import com.agvoice.android.ui.WaveformBarsView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +48,7 @@ class AGVoiceInputMethodService : InputMethodService() {
     private var settingsCollectJob: Job? = null
 
     private lateinit var modeBadge: TextView
+    private lateinit var autoSendBadge: TextView
     private lateinit var statusLabel: TextView
     private lateinit var transcriptPreview: TextView
     private lateinit var waveformView: WaveformBarsView
@@ -90,6 +92,22 @@ class AGVoiceInputMethodService : InputMethodService() {
             }
         }
 
+        autoSendBadge = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(6)
+            }
+            setOnClickListener {
+                val settings = AGVoiceApplication.instance.settings
+                settings.autoSendEnabled = !settings.autoSendEnabled
+            }
+        }
+        renderAutoSendBadge(AGVoiceApplication.instance.settings.autoSendEnabled)
+
         statusLabel = TextView(this).apply {
             text = "Gemini Live"
             setTextColor(Color.parseColor("#8D96AA"))
@@ -117,6 +135,7 @@ class AGVoiceInputMethodService : InputMethodService() {
         }
 
         topBar.addView(modeBadge)
+        topBar.addView(autoSendBadge)
         topBar.addView(statusLabel)
         topBar.addView(settingsBtn)
 
@@ -312,23 +331,59 @@ class AGVoiceInputMethodService : InputMethodService() {
         val controller = AGVoiceApplication.instance.dictationController
         controller.startDictation(
             source = DictationSource.VOICE_KEYBOARD,
-            onDeliverText = { finalText ->
-                commitTranscriptToInputConnection(finalText)
+            onDeliverText = { finalText, shouldAutoSend ->
+                commitTranscriptToInputConnection(finalText, shouldAutoSend)
             }
         )
     }
 
-    private fun commitTranscriptToInputConnection(text: String): DeliveryResult {
+    private fun commitTranscriptToInputConnection(text: String, shouldAutoSend: Boolean): DeliveryResult {
         val ic = currentInputConnection ?: return DeliveryResult.FAILED
-        val autoSpace = AGVoiceApplication.instance.settings.autoSpaceEnabled
-        val prefix = if (autoSpace) {
-            val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
-            if (before.isNotEmpty() && !before[0].isWhitespace() && !text.startsWith(" ")) " " else ""
-        } else {
-            ""
+        if (text.isNotEmpty()) {
+            val autoSpace = AGVoiceApplication.instance.settings.autoSpaceEnabled
+            val prefix = if (autoSpace) {
+                val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
+                if (before.isNotEmpty() && !before[0].isWhitespace() && !text.startsWith(" ")) " " else ""
+            } else {
+                ""
+            }
+            val ok = ic.commitText(prefix + text, 1)
+            if (!ok) return DeliveryResult.FAILED
+        } else if (!shouldAutoSend) {
+            return DeliveryResult.FAILED
         }
-        val ok = ic.commitText(prefix + text, 1)
-        return if (ok) DeliveryResult.INSERTED else DeliveryResult.FAILED
+
+        if (shouldAutoSend) {
+            mainHandler.postDelayed({
+                triggerKeyboardAutoSend()
+            }, 130L)
+            return DeliveryResult.SENT
+        }
+
+        return DeliveryResult.INSERTED
+    }
+
+    private fun triggerKeyboardAutoSend() {
+        val info = currentInputEditorInfo
+        val imeOpts = info?.imeOptions ?: 0
+        val actionId = imeOpts and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (imeOpts and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        val hasExplicitImeAction = !noEnterAction && (
+            actionId == EditorInfo.IME_ACTION_SEND ||
+                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_DONE
+            )
+
+        // In chat/AI apps (WhatsApp, ChatGPT, Claude, TickTick), the input often uses IME_ACTION_NONE
+        // and relies on an on-screen Send/Save button. Prefer Accessibility Send click when connected.
+        if (!hasExplicitImeAction && AGVoiceAccessibilityService.isConnected.value) {
+            if (AGVoiceAccessibilityService.triggerAutoSend(delayMs = 0L)) {
+                return
+            }
+        }
+
+        performEnterOrSendAction()
     }
 
     private fun attachRepeatableBackspace(view: View) {
@@ -404,6 +459,7 @@ class AGVoiceInputMethodService : InputMethodService() {
         settingsCollectJob = imeScope.launch {
             app.settings.snapshot.collect { snap ->
                 modeBadge.text = snap.mode.shortBadge
+                renderAutoSendBadge(snap.autoSendEnabled)
             }
         }
 
@@ -462,7 +518,11 @@ class AGVoiceInputMethodService : InputMethodService() {
             }
 
             is DictationState.ResultBanner -> {
-                statusLabel.text = if (state.copiedOnly) "Copied" else "Inserted"
+                statusLabel.text = when {
+                    state.autoSent -> "Sent"
+                    state.copiedOnly -> "Copied"
+                    else -> "Inserted"
+                }
                 statusLabel.setTextColor(Color.parseColor("#86EFAC"))
                 transcriptPreview.text = state.text
                 transcriptPreview.setTextColor(Color.parseColor("#DCFCE7"))
@@ -511,6 +571,19 @@ class AGVoiceInputMethodService : InputMethodService() {
         }
         container.addView(iv)
         return container
+    }
+
+    private fun renderAutoSendBadge(enabled: Boolean) {
+        val density = resources.displayMetrics.density
+        if (enabled) {
+            autoSendBadge.text = "Send: ON"
+            autoSendBadge.setTextColor(Color.parseColor("#86EFAC"))
+            autoSendBadge.background = pillDrawable("#11281D", "#22C55E", 14f * density)
+        } else {
+            autoSendBadge.text = "Send: OFF"
+            autoSendBadge.setTextColor(Color.parseColor("#8D96AA"))
+            autoSendBadge.background = pillDrawable("#161B26", "#283144", 14f * density)
+        }
     }
 
     private fun pillDrawable(fillHex: String, strokeHex: String, radiusPx: Float): GradientDrawable =

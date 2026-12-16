@@ -30,6 +30,8 @@ data class AppSettingsSnapshot(
     val hapticFeedbackEnabled: Boolean = true,
     val autoSpaceEnabled: Boolean = true,
     val copyToClipboardFallback: Boolean = true,
+    val autoSendEnabled: Boolean = false,
+    val voiceSendTriggerEnabled: Boolean = true,
     val history: List<HistoryItem> = emptyList()
 )
 
@@ -109,6 +111,20 @@ class AppSettings(context: Context) {
             refresh()
         }
 
+    var autoSendEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_SEND, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_AUTO_SEND, value).apply()
+            refresh()
+        }
+
+    var voiceSendTriggerEnabled: Boolean
+        get() = prefs.getBoolean(KEY_VOICE_SEND_TRIGGER, true)
+        set(value) {
+            prefs.edit().putBoolean(KEY_VOICE_SEND_TRIGGER, value).apply()
+            refresh()
+        }
+
     fun addHistoryItem(text: String, mode: TranscriptionMode, durationSeconds: Double) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
@@ -148,6 +164,8 @@ class AppSettings(context: Context) {
         hapticFeedbackEnabled = hapticFeedbackEnabled,
         autoSpaceEnabled = autoSpaceEnabled,
         copyToClipboardFallback = copyToClipboardFallback,
+        autoSendEnabled = autoSendEnabled,
+        voiceSendTriggerEnabled = voiceSendTriggerEnabled,
         history = loadHistory()
     )
 
@@ -220,6 +238,8 @@ class AppSettings(context: Context) {
         private const val KEY_HAPTIC = "haptic_feedback"
         private const val KEY_AUTO_SPACE = "auto_space"
         private const val KEY_CLIPBOARD_FALLBACK = "clipboard_fallback"
+        private const val KEY_AUTO_SEND = "auto_send_enabled"
+        private const val KEY_VOICE_SEND_TRIGGER = "voice_send_trigger_enabled"
         private const val KEY_HISTORY = "dictation_history"
         private const val MAX_HISTORY_ITEMS = 60
     }

@@ -68,7 +68,9 @@ class FloatingPillService : Service() {
     private lateinit var previewText: TextView
 
     private var stateCollectJob: Job? = null
+    private var settingsCollectJob: Job? = null
     private var currentFgsIsMic = false
+    private var autoSendEnabled = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -101,6 +103,7 @@ class FloatingPillService : Service() {
     override fun onDestroy() {
         _isRunning.value = false
         stateCollectJob?.cancel()
+        settingsCollectJob?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         detachOverlay()
@@ -277,10 +280,10 @@ class FloatingPillService : Service() {
         }
         val started = controller.startDictation(
             source = DictationSource.FLOATING_PILL,
-            onDeliverText = { finalText ->
-                val injected = AGVoiceAccessibilityService.injectText(finalText)
-                if (injected == DeliveryResult.INSERTED) {
-                    DeliveryResult.INSERTED
+            onDeliverText = { finalText, shouldAutoSend ->
+                val result = AGVoiceAccessibilityService.injectText(finalText, autoSend = shouldAutoSend)
+                if (result == DeliveryResult.INSERTED || result == DeliveryResult.SENT) {
+                    result
                 } else {
                     DeliveryResult.FAILED
                 }
@@ -292,9 +295,17 @@ class FloatingPillService : Service() {
     }
 
     private fun observeDictationState() {
-        val controller = AGVoiceApplication.instance.dictationController
+        val app = AGVoiceApplication.instance
+        settingsCollectJob = serviceScope.launch {
+            app.settings.snapshot.collect { snap ->
+                autoSendEnabled = snap.autoSendEnabled
+                if (app.dictationController.state.value is DictationState.Idle) {
+                    renderState(DictationState.Idle)
+                }
+            }
+        }
         stateCollectJob = serviceScope.launch {
-            controller.state.collect { state ->
+            app.dictationController.state.collect { state ->
                 renderState(state)
             }
         }
@@ -309,7 +320,7 @@ class FloatingPillService : Service() {
                 if (currentFgsIsMic) startForegroundCompat(isMicrophone = false)
                 pillContainer.background = createPillBackground(
                     fillColor = Color.parseColor("#E6131722"),
-                    strokeColor = Color.parseColor("#38FFFFFF"),
+                    strokeColor = Color.parseColor(if (autoSendEnabled) "#8822C55E" else "#38FFFFFF"),
                     radiusPx = dp(22).toFloat()
                 )
                 micIcon.visibility = View.VISIBLE
@@ -318,8 +329,8 @@ class FloatingPillService : Service() {
                 waveformView.visibility = View.GONE
                 cancelBtn.visibility = View.GONE
                 previewText.visibility = View.GONE
-                labelText.text = "AG"
-                labelText.setTextColor(Color.parseColor("#F4F6FA"))
+                labelText.text = if (autoSendEnabled) "AG · Send" else "AG"
+                labelText.setTextColor(Color.parseColor(if (autoSendEnabled) "#86EFAC" else "#F4F6FA"))
             }
 
             is DictationState.Recording -> {
@@ -378,7 +389,11 @@ class FloatingPillService : Service() {
                 micIcon.visibility = View.GONE
                 waveformView.visibility = View.GONE
                 cancelBtn.visibility = View.GONE
-                labelText.text = if (state.copiedOnly) "Copied to clipboard" else "Inserted"
+                labelText.text = when {
+                    state.autoSent -> "Sent"
+                    state.copiedOnly -> "Copied to clipboard"
+                    else -> "Inserted"
+                }
                 labelText.setTextColor(Color.parseColor("#86EFAC"))
                 previewText.visibility = View.VISIBLE
                 previewText.text = state.text

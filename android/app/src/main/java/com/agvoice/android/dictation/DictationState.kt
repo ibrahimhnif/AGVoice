@@ -22,7 +22,8 @@ sealed class DictationState {
 
     data class ResultBanner(
         val text: String,
-        val copiedOnly: Boolean = false
+        val copiedOnly: Boolean = false,
+        val autoSent: Boolean = false
     ) : DictationState()
 
     data class ErrorBanner(

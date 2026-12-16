@@ -589,6 +589,19 @@ private fun SetupTab(
                     onAction = onRequestNotification
                 )
             }
+
+            HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 10.dp))
+
+            ToggleRow(
+                title = "Auto-Send (Chat / Gowes)",
+                subtitle = if (settings.autoSendEnabled) {
+                    "Aktif — langsung klik Send / Enter setelah dikte"
+                } else {
+                    "Mati — tetap bisa pakai suara 'kirim sekarang' / 'send now'"
+                },
+                checked = settings.autoSendEnabled,
+                onCheckedChange = { app.settings.autoSendEnabled = it }
+            )
         }
 
         // --- Live Test Pad ---
@@ -647,14 +660,16 @@ private fun SetupTab(
                             isFinalizingHere -> Unit
                             else -> app.dictationController.startDictation(
                                 source = DictationSource.IN_APP_SANDBOX,
-                                onDeliverText = { resultText ->
-                                    sandboxText = if (sandboxText.isBlank()) {
-                                        resultText
-                                    } else {
-                                        val sep = if (sandboxText.endsWith(" ") || sandboxText.endsWith("\n")) "" else " "
-                                        sandboxText + sep + resultText
+                                onDeliverText = { resultText, shouldAutoSend ->
+                                    if (resultText.isNotEmpty()) {
+                                        sandboxText = if (sandboxText.isBlank()) {
+                                            resultText
+                                        } else {
+                                            val sep = if (sandboxText.endsWith(" ") || sandboxText.endsWith("\n")) "" else " "
+                                            sandboxText + sep + resultText
+                                        }
                                     }
-                                    DeliveryResult.INSERTED
+                                    if (shouldAutoSend) DeliveryResult.SENT else DeliveryResult.INSERTED
                                 }
                             )
                         }
@@ -975,6 +990,22 @@ private fun SettingsTab(
         }
 
         // --- Behavior ---
+        SectionCard(title = "Auto-Send & Voice Trigger") {
+            ToggleRow(
+                title = "Auto-Send after Dictation",
+                subtitle = "Otomatis klik Send / Enter setelah selesai bicara (cocok buat WhatsApp, ChatGPT, TickTick, atau saat gowes)",
+                checked = settings.autoSendEnabled,
+                onCheckedChange = { app.settings.autoSendEnabled = it }
+            )
+            HorizontalDivider(color = HairlineBorder, modifier = Modifier.padding(vertical = 8.dp))
+            ToggleRow(
+                title = "Voice Send Trigger",
+                subtitle = "Akhiri kalimat dengan 'kirim sekarang', 'kirim aja', atau 'send now' untuk langsung kirim walau Auto-Send OFF",
+                checked = settings.voiceSendTriggerEnabled,
+                onCheckedChange = { app.settings.voiceSendTriggerEnabled = it }
+            )
+        }
+
         SectionCard(title = "Behavior") {
             ToggleRow(
                 title = "Haptic Feedback",
