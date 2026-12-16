@@ -60,9 +60,16 @@ jobs:
           SUMS="build/SHA256SUMS.txt"
 
           cat <<EOF > release-notes.md
-          ## AGVoice ${TAG} (macOS Universal — Apple Silicon & Intel)
+          ## AGVoice ${TAG} (macOS Universal & Android)
 
-          Native macOS menu bar voice-to-text dictation powered by **Google Antigravity (`agy acp`)** and **Gemini Live API (`gemini-transcribe-live-1`)**.
+          Voice-to-text dictation powered by **Google Antigravity (`agy acp`)** and **Gemini Live API (`gemini-transcribe-live-1`)**.
+
+          ### Install on Android (Android 8.0+ / API 26+)
+          1. Download **\`AGVoice-v${VER}-Android.apk\`** below and install on your Android phone.
+          2. Open **AGVoice → Setup**, paste your **Gemini API key**, and tap **Test & Fetch Models**.
+          3. Grant **Microphone** permission, then choose either or both input modes:
+             - **Floating Pill Overlay**: Allow *Display over other apps* + toggle ON, and enable **AGVoice Auto-Inject** in Accessibility (*Android 13+ sideload: App Info → ⋮ → Allow restricted settings first*).
+             - **AGVoice Voice Keyboard (IME)**: Tap **Enable Keyboard** and switch from Gboard anytime (no Overlay or Accessibility permission required).
 
           ### Install on macOS (macOS 14+)
           1. Download **\`AGVoice-v${VER}-macOS-universal.dmg\`** below and drag **AGVoice.app** into **Applications**.
