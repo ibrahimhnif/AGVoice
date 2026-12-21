@@ -49,6 +49,7 @@ public final class SkydiveCoordinator: ObservableObject {
     private let highlightOverlay = ScreenHighlightOverlayController()
 
     private var lastDisplayFrame: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
+    private var lastSentFingerprint: ScreenFrameFingerprint?
     private var toolStepsThisTurn: Int = 0
     private var lastActivityAt: Date = Date()
     private var lastSnapshotSentAt: Date = .distantPast
@@ -56,6 +57,7 @@ public final class SkydiveCoordinator: ObservableObject {
     private var isCapturingSnapshot: Bool = false
     private var sentSnapshotForCurrentUtterance: Bool = false
     private var idleWatchdogTimer: Timer?
+    private var autopilotFrameTimer: Timer?
     private var globalEscMonitor: Any?
     private var localEscMonitor: Any?
     private var activeSessionToken: UUID?
@@ -139,7 +141,7 @@ public final class SkydiveCoordinator: ObservableObject {
             }
         }
 
-        if settings.skydiveMode == .agent && !permissions.isAccessibilityGranted() {
+        if settings.skydiveMode.allowsDesktopActions && !permissions.isAccessibilityGranted() {
             settings.skydiveMode = .coach
         }
 
@@ -153,6 +155,7 @@ public final class SkydiveCoordinator: ObservableObject {
         }
         isMuted = false
         toolStepsThisTurn = 0
+        lastSentFingerprint = nil
         lastSnapshotSentAt = .distantPast
         lastSnapshotAppBundleId = nil
         isCapturingSnapshot = false
@@ -196,6 +199,9 @@ public final class SkydiveCoordinator: ObservableObject {
 
                 try self.startMicStreaming(sessionToken: sessionToken)
                 self.startIdleWatchdog()
+                if mode == .autopilot {
+                    self.startAutopilotFrameStream(sessionToken: sessionToken)
+                }
                 self.state = .listening
             } catch {
                 guard self.activeSessionToken == sessionToken else { return }
@@ -240,6 +246,8 @@ public final class SkydiveCoordinator: ObservableObject {
     private func stopInternalResources(clearHighlights: Bool) {
         idleWatchdogTimer?.invalidate()
         idleWatchdogTimer = nil
+        autopilotFrameTimer?.invalidate()
+        autopilotFrameTimer = nil
         duplexAudio.onPCMChunk = nil
         duplexAudio.onAudioLevel = nil
         duplexAudio.stop()
@@ -330,6 +338,7 @@ public final class SkydiveCoordinator: ObservableObject {
                 jpegQuality: 0.65
             )
             lastDisplayFrame = snap.displayFrame
+            lastSentFingerprint = snap.fingerprint
             lastSnapshotSentAt = Date()
             lastSnapshotAppBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             try await liveClient.sendImageFrame(snap.jpegData)
@@ -414,7 +423,9 @@ public final class SkydiveCoordinator: ObservableObject {
     }
 
     private func executeToolCalls(_ calls: [SkydiveToolCall]) async {
-        let maxSteps = max(1, settings.skydiveMaxToolSteps)
+        let maxSteps = settings.skydiveMode == .autopilot
+            ? max(4, settings.skydiveAutopilotMaxSteps)
+            : max(1, settings.skydiveMaxToolSteps)
         for call in calls {
             guard state.isConnected else { return }
 
@@ -424,7 +435,7 @@ public final class SkydiveCoordinator: ObservableObject {
                     name: call.name,
                     response: [
                         "ok": false,
-                        "error": "Reached per-turn step limit (\(maxSteps)). Explain what was done and ask the user before continuing."
+                        "error": "Reached per-turn step limit (\(maxSteps)). Summarize progress and ask the user to continue."
                     ]
                 )
                 continue
@@ -456,8 +467,8 @@ public final class SkydiveCoordinator: ObservableObject {
                 response = ["ok": true]
 
             case "open_url":
-                guard settings.skydiveMode == .agent else {
-                    response = ["ok": false, "error": "Disabled in Screen Coach mode. Tell the user to click 'Coach' on the HUD to switch to 'Agent' mode."]
+                guard settings.skydiveMode.allowsDesktopActions else {
+                    response = ["ok": false, "error": "Disabled in Screen Coach mode. Tell the user to switch the HUD pill to Agent or Auto."]
                     break
                 }
                 let urlStr = (args["url"] as? String) ?? ""
@@ -473,8 +484,8 @@ public final class SkydiveCoordinator: ObservableObject {
                 }
 
             case "focus_app":
-                guard settings.skydiveMode == .agent else {
-                    response = ["ok": false, "error": "Disabled in Screen Coach mode. Tell the user to click 'Coach' on the HUD to switch to 'Agent' mode."]
+                guard settings.skydiveMode.allowsDesktopActions else {
+                    response = ["ok": false, "error": "Disabled in Screen Coach mode. Tell the user to switch the HUD pill to Agent or Auto."]
                     break
                 }
                 let appName = (args["app_name"] as? String) ?? ""
@@ -490,8 +501,8 @@ public final class SkydiveCoordinator: ObservableObject {
                 }
 
             case "click_point":
-                guard settings.skydiveMode == .agent else {
-                    response = ["ok": false, "error": "Click is disabled in Screen Coach mode. Use highlight_region or ask user to switch HUD to Agent mode."]
+                guard settings.skydiveMode.allowsDesktopActions else {
+                    response = ["ok": false, "error": "Click is disabled in Screen Coach mode. Switch HUD pill to Agent or Auto."]
                     break
                 }
                 let x = Self.doubleArg(args["x"]) ?? 500
@@ -500,7 +511,6 @@ public final class SkydiveCoordinator: ObservableObject {
                 let rightClick = (args["right_click"] as? Bool) ?? false
                 state = .working("Clicking (\(Int(x)), \(Int(y)))…")
                 do {
-                    // Brief visual pulse so the user sees where Skydive clicked
                     let clickBox = SkydiveHighlightBox(x: max(0, x - 14), y: max(0, y - 14), width: 28, height: 28, label: "Click")
                     highlightOverlay.showHighlight(clickBox, on: lastDisplayFrame, autoClearAfter: 1.4)
                     try actionExecutor.click(x: x, y: y, doubleClick: doubleClick, rightClick: rightClick, displayFrame: lastDisplayFrame)
@@ -510,9 +520,27 @@ public final class SkydiveCoordinator: ObservableObject {
                     response = ["ok": false, "error": error.localizedDescription]
                 }
 
+            case "drag_point":
+                guard settings.skydiveMode.allowsDesktopActions else {
+                    response = ["ok": false, "error": "Drag is disabled in Screen Coach mode."]
+                    break
+                }
+                let fx = Self.doubleArg(args["from_x"]) ?? 500
+                let fy = Self.doubleArg(args["from_y"]) ?? 500
+                let tx = Self.doubleArg(args["to_x"]) ?? 500
+                let ty = Self.doubleArg(args["to_y"]) ?? 500
+                state = .working("Dragging…")
+                do {
+                    try actionExecutor.drag(fromX: fx, fromY: fy, toX: tx, toY: ty, displayFrame: lastDisplayFrame)
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    response = await captureAndSendSnapshot(reason: "After drag_point", includeTextTurn: false)
+                } catch {
+                    response = ["ok": false, "error": error.localizedDescription]
+                }
+
             case "type_text":
-                guard settings.skydiveMode == .agent else {
-                    response = ["ok": false, "error": "Typing is disabled in Screen Coach mode. Ask user to switch HUD to Agent mode."]
+                guard settings.skydiveMode.allowsDesktopActions else {
+                    response = ["ok": false, "error": "Typing is disabled in Screen Coach mode. Switch HUD pill to Agent or Auto."]
                     break
                 }
                 let text = (args["text"] as? String) ?? ""
@@ -528,7 +556,7 @@ public final class SkydiveCoordinator: ObservableObject {
                 }
 
             case "press_hotkey":
-                guard settings.skydiveMode == .agent else {
+                guard settings.skydiveMode.allowsDesktopActions else {
                     response = ["ok": false, "error": "Hotkeys are disabled in Screen Coach mode."]
                     break
                 }
@@ -543,7 +571,7 @@ public final class SkydiveCoordinator: ObservableObject {
                 }
 
             case "scroll_at":
-                guard settings.skydiveMode == .agent else {
+                guard settings.skydiveMode.allowsDesktopActions else {
                     response = ["ok": false, "error": "Scrolling is disabled in Screen Coach mode."]
                     break
                 }
@@ -559,6 +587,12 @@ public final class SkydiveCoordinator: ObservableObject {
                     response = ["ok": false, "error": error.localizedDescription]
                 }
 
+            case "wait_seconds":
+                let secs = max(0.5, min(5.0, Self.doubleArg(args["seconds"]) ?? 1.5))
+                state = .working(String(format: "Waiting %.1fs…", secs))
+                try? await Task.sleep(nanoseconds: UInt64(secs * 1_000_000_000))
+                response = await captureAndSendSnapshot(reason: "After wait_seconds", includeTextTurn: false)
+
             default:
                 response = ["ok": false, "error": "Unknown tool: \(call.name)"]
             }
@@ -568,6 +602,50 @@ public final class SkydiveCoordinator: ObservableObject {
 
         if case .working = state {
             state = .listening
+        }
+    }
+
+    /// Smart change-detected screen streamer for Autopilot mode:
+    /// checks the display every `skydiveAutopilotFrameInterval` seconds, but ONLY encodes & transmits
+    /// a JPEG frame when the 16x16 perceptual diff detects a real visual change (skipping static frames!).
+    private func startAutopilotFrameStream(sessionToken: UUID) {
+        autopilotFrameTimer?.invalidate()
+        let interval = max(1.5, min(6.0, settings.skydiveAutopilotFrameInterval))
+        autopilotFrameTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self,
+                      self.activeSessionToken == sessionToken,
+                      self.settings.skydiveMode == .autopilot,
+                      self.state == .listening,
+                      !self.isCapturingSnapshot else { return }
+
+                self.isCapturingSnapshot = true
+                defer { self.isCapturingSnapshot = false }
+
+                do {
+                    let outcome = try await self.screenCapture.captureConditional(
+                        previousFingerprint: self.lastSentFingerprint,
+                        maxDimension: self.settings.skydiveMaxImageDimension,
+                        jpegQuality: 0.60,
+                        includeAXSummary: false
+                    )
+                    guard self.activeSessionToken == sessionToken else { return }
+                    switch outcome {
+                    case .captured(let snap):
+                        self.lastDisplayFrame = snap.displayFrame
+                        self.lastSentFingerprint = snap.fingerprint
+                        self.lastSnapshotSentAt = Date()
+                        self.lastSnapshotAppBundleId = snap.fingerprint.appBundleId
+                        try await self.liveClient.sendImageFrame(snap.jpegData)
+                        self.costStats.framesSent += 1
+                    case .unchanged:
+                        // Static screen -> 0 JPEG encoded, 0 bytes sent, 0 tokens burned!
+                        break
+                    }
+                } catch {
+                    // Ignore transient capture errors in background poll
+                }
+            }
         }
     }
 

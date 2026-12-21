@@ -3,13 +3,15 @@ import Foundation
 public enum SkydiveMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case coach = "coach"
     case agent = "agent"
+    case autopilot = "autopilot"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .coach: return "Screen Coach (Safe & Cheap)"
-        case .agent: return "Full Agent (Click & Type)"
+        case .coach: return "Screen Coach (Safe & Cheapest)"
+        case .agent: return "Interactive Agent (Click & Type)"
+        case .autopilot: return "Full Autopilot (Smart Live Vision + Auto Tasks)"
         }
     }
 
@@ -17,6 +19,7 @@ public enum SkydiveMode: String, CaseIterable, Codable, Identifiable, Sendable {
         switch self {
         case .coach: return "Coach"
         case .agent: return "Agent"
+        case .autopilot: return "Auto"
         }
     }
 
@@ -25,7 +28,21 @@ public enum SkydiveMode: String, CaseIterable, Codable, Identifiable, Sendable {
         case .coach:
             return "Lihat layar on-demand, jawab dengan suara, & tampilkan highlight penunjuk tanpa klik otomatis."
         case .agent:
-            return "Semua fitur Coach + bisa klik, ketik, scroll, & tekan shortcut (batas step + Esc kill-switch)."
+            return "Bisa klik, ketik, buka URL, & scroll saat diminta (screenshot otomatis saat bicara & sesudah aksi)."
+        case .autopilot:
+            return "Full otomatis kayak Skydive: smart change-detected screen stream (skip frame diam biar hemat!) + jalankan multi-step task sampai tuntas (Esc kill-switch)."
+        }
+    }
+
+    public var allowsDesktopActions: Bool {
+        self == .agent || self == .autopilot
+    }
+
+    public var nextMode: SkydiveMode {
+        switch self {
+        case .coach: return .agent
+        case .agent: return .autopilot
+        case .autopilot: return .coach
         }
     }
 }
@@ -233,13 +250,26 @@ public enum SkydiveProtocol {
             """
         case .agent:
             modeRule = """
-            - You are in FULL AGENT mode and can directly operate macOS apps and browsers!
+            - You are in INTERACTIVE AGENT mode and can directly operate macOS apps and browsers!
             - Browser & App best practices (ALWAYS prefer deterministic tools over blind clicking):
               1. Use `open_url` to open/navigate to any website directly (much faster and 100% reliable).
               2. Use `focus_app` to bring Chrome, Safari, Arc, Notes, Terminal, Slack, etc. to the front before interacting.
               3. To edit a browser URL or search field, use `press_hotkey(['cmd','l'])` then `type_text(..., clear_existing: true, press_enter: true)`, OR click the exact visible input box from the latest screenshot.
-              4. After every action tool, a fresh screenshot + active UI summary is automatically returned so you can verify the result before your next step.
+              4. Use `wait_seconds` when waiting for a page/app to finish loading.
+              5. After every action tool, a fresh screenshot + active UI summary is automatically returned so you can verify the result before your next step.
             - Confirm before irreversible actions (sending money, deleting files, submitting purchases). Keep tool chains tight.
+            """
+        case .autopilot:
+            modeRule = """
+            - You are in FULL AUTOPILOT mode (hands-free desktop co-pilot)!
+            - You receive live change-detected screen updates automatically whenever the screen visually changes, plus a fresh screenshot + UI summary after every single tool action.
+            - Execute the user's ENTIRE multi-step task autonomously end-to-end without stopping to ask permission between routine steps (opening apps/URLs, focusing windows, clicking buttons, typing, scrolling, dragging, waiting for pages to load).
+            - Browser & App best practices:
+              1. Prefer `open_url` to jump straight to websites, and `focus_app` to switch windows cleanly.
+              2. For address bars / search inputs, prefer `press_hotkey(['cmd','l'])` + `type_text(..., clear_existing: true, press_enter: true)`, or click the exact visible input box from the latest screenshot.
+              3. If a page or app is still loading, call `wait_seconds` (e.g. 1.5s) to inspect the loaded state before clicking.
+              4. Keep chaining actions until the user's goal is visibly completed on screen, then give a concise spoken confirmation.
+            - SAFETY: Always pause and ask for verbal confirmation BEFORE irreversible high-impact actions (sending money/payments, deleting files, publishing/sending external emails or messages, submitting checkout orders).
             """
         }
 
@@ -290,7 +320,7 @@ public enum SkydiveProtocol {
             ]
         ]
 
-        if mode == .agent {
+        if mode.allowsDesktopActions {
             decls.append(contentsOf: [
                 [
                     "name": "open_url",
@@ -326,6 +356,20 @@ public enum SkydiveProtocol {
                             "right_click": ["type": "BOOLEAN", "description": "Set true for right-click / context menu."]
                         ],
                         "required": ["x", "y"]
+                    ]
+                ],
+                [
+                    "name": "drag_point",
+                    "description": "Drags the mouse from normalized (from_x, from_y) to (to_x, to_y) on the active display.",
+                    "parameters": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "from_x": ["type": "NUMBER", "description": "Start horizontal position (0-1000)."],
+                            "from_y": ["type": "NUMBER", "description": "Start vertical position (0-1000)."],
+                            "to_x": ["type": "NUMBER", "description": "End horizontal position (0-1000)."],
+                            "to_y": ["type": "NUMBER", "description": "End vertical position (0-1000)."]
+                        ],
+                        "required": ["from_x", "from_y", "to_x", "to_y"]
                     ]
                 ],
                 [
@@ -367,6 +411,17 @@ public enum SkydiveProtocol {
                             "delta_y": ["type": "INTEGER", "description": "Scroll amount (e.g. -6 to scroll down, 6 to scroll up)."]
                         ],
                         "required": ["x", "y", "delta_y"]
+                    ]
+                ],
+                [
+                    "name": "wait_seconds",
+                    "description": "Waits 0.5 to 5 seconds (e.g., for a webpage or app to finish loading), then captures and returns a fresh screenshot.",
+                    "parameters": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "seconds": ["type": "NUMBER", "description": "Seconds to wait (clamped 0.5 to 5.0)."]
+                        ],
+                        "required": ["seconds"]
                     ]
                 ]
             ])

@@ -38,6 +38,8 @@ public final class AppSettings: ObservableObject {
         static let skydiveMaxToolSteps = "agvoice.skydiveMaxToolSteps"
         static let skydiveSpeakerEchoGuard = "agvoice.skydiveSpeakerEchoGuard"
         static let skydiveAutoSnapshotOnSpeech = "agvoice.skydiveAutoSnapshotOnSpeech"
+        static let skydiveAutopilotFrameInterval = "agvoice.skydiveAutopilotFrameInterval"
+        static let skydiveAutopilotMaxSteps = "agvoice.skydiveAutopilotMaxSteps"
     }
 
     @Published public var engine: TranscriptionEngine {
@@ -158,6 +160,14 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(skydiveAutoSnapshotOnSpeech, forKey: Keys.skydiveAutoSnapshotOnSpeech) }
     }
 
+    @Published public var skydiveAutopilotFrameInterval: TimeInterval {
+        didSet { defaults.set(skydiveAutopilotFrameInterval, forKey: Keys.skydiveAutopilotFrameInterval) }
+    }
+
+    @Published public var skydiveAutopilotMaxSteps: Int {
+        didSet { defaults.set(skydiveAutopilotMaxSteps, forKey: Keys.skydiveAutopilotMaxSteps) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -233,6 +243,12 @@ public final class AppSettings: ObservableObject {
         self.skydiveMaxToolSteps = storedMaxSteps > 0 ? storedMaxSteps : 6
         self.skydiveSpeakerEchoGuard = defaults.object(forKey: Keys.skydiveSpeakerEchoGuard) as? Bool ?? true
         self.skydiveAutoSnapshotOnSpeech = defaults.object(forKey: Keys.skydiveAutoSnapshotOnSpeech) as? Bool ?? true
+
+        let storedInterval = defaults.double(forKey: Keys.skydiveAutopilotFrameInterval)
+        self.skydiveAutopilotFrameInterval = storedInterval > 0 ? storedInterval : 2.0
+
+        let storedAutoSteps = defaults.integer(forKey: Keys.skydiveAutopilotMaxSteps)
+        self.skydiveAutopilotMaxSteps = storedAutoSteps > 0 ? storedAutoSteps : 15
     }
 
     public var launchAtLoginEnabled: Bool {

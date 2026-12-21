@@ -87,22 +87,22 @@ private struct SkydiveHUDView: View {
                     .foregroundColor(.white)
                     .lineLimit(1)
 
-                // Coach / Agent quick switch
+                // Coach -> Agent -> Auto quick cycle
                 Button {
-                    let next: SkydiveMode = skydive.settings.skydiveMode == .coach ? .agent : .coach
+                    let next = skydive.settings.skydiveMode.nextMode
                     skydive.switchMode(to: next, discoveredLiveModels: getLiveModels())
                 } label: {
                     Text(skydive.settings.skydiveMode.shortBadge)
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(skydive.settings.skydiveMode == .agent ? Color.orange : Color(red: 0.58, green: 0.78, blue: 1.0))
+                        .foregroundColor(modeBadgeColor)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(
-                            Capsule().fill(Color.white.opacity(0.10))
+                            Capsule().fill(modeBadgeColor.opacity(0.16))
                         )
                 }
                 .buttonStyle(.plain)
-                .help("Toggle between Screen Coach (view + highlight) and Full Agent (click + type)")
+                .help("Cycle mode: Coach (highlight) → Agent (interactive) → Auto (full autopilot + smart diff screen stream)")
 
                 Spacer(minLength: 4)
 
@@ -184,6 +184,14 @@ private struct SkydiveHUDView: View {
                 )
                 .shadow(color: .black.opacity(0.35), radius: 14, y: 4)
         )
+    }
+
+    private var modeBadgeColor: Color {
+        switch skydive.settings.skydiveMode {
+        case .coach: return Color(red: 0.58, green: 0.78, blue: 1.0)
+        case .agent: return .orange
+        case .autopilot: return Color(red: 1.0, green: 0.38, blue: 0.52)
+        }
     }
 
     private var isError: Bool {

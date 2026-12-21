@@ -47,9 +47,44 @@ final class SkydiveProtocolTests: XCTestCase {
         XCTAssertTrue(names.contains("open_url"))
         XCTAssertTrue(names.contains("focus_app"))
         XCTAssertTrue(names.contains("click_point"))
+        XCTAssertTrue(names.contains("drag_point"))
         XCTAssertTrue(names.contains("type_text"))
         XCTAssertTrue(names.contains("press_hotkey"))
         XCTAssertTrue(names.contains("scroll_at"))
+        XCTAssertTrue(names.contains("wait_seconds"))
+    }
+
+    func testScreenDiffDetectorSkipsStaticFramesAndDetectsRealVisualSteps() {
+        let baseGrid = [UInt8](repeating: 100, count: ScreenDiffDetector.sampleCount)
+        let fp1 = ScreenFrameFingerprint(grid: baseGrid, appBundleId: "com.google.Chrome")
+
+        // Tiny 2-cell cursor blink -> MUST be skipped (not significant)
+        var blinkGrid = baseGrid
+        blinkGrid[10] = 200
+        blinkGrid[11] = 200
+        let fpBlink = ScreenFrameFingerprint(grid: blinkGrid, appBundleId: "com.google.Chrome")
+        XCTAssertFalse(ScreenDiffDetector.compare(previous: fp1, current: fpBlink).isSignificant)
+
+        // Switching app with identical pixels -> MUST trigger
+        let fpAppSwitch = ScreenFrameFingerprint(grid: baseGrid, appBundleId: "com.apple.Safari")
+        XCTAssertTrue(ScreenDiffDetector.compare(previous: fp1, current: fpAppSwitch).isSignificant)
+
+        // Real UI change (20 of 256 cells changed significantly) -> MUST trigger
+        var uiGrid = baseGrid
+        for i in 0..<20 { uiGrid[i] = 210 }
+        let fpUIChange = ScreenFrameFingerprint(grid: uiGrid, appBundleId: "com.google.Chrome")
+        XCTAssertTrue(ScreenDiffDetector.compare(previous: fp1, current: fpUIChange).isSignificant)
+    }
+
+    func testAutopilotModeDeclaresAllToolsAndCyclesCleanly() throws {
+        XCTAssertEqual(SkydiveMode.coach.nextMode, .agent)
+        XCTAssertEqual(SkydiveMode.agent.nextMode, .autopilot)
+        XCTAssertEqual(SkydiveMode.autopilot.nextMode, .coach)
+
+        let json = try SkydiveProtocol.encodeSetupMessage(modelId: "gemini-4-live", mode: .autopilot)
+        XCTAssertTrue(json.contains("FULL AUTOPILOT"))
+        XCTAssertTrue(json.contains("wait_seconds"))
+        XCTAssertTrue(json.contains("drag_point"))
     }
 
     func testParseAudioToolCallsInterruptAndUsageMetadata() {

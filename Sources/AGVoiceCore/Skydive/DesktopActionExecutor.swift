@@ -186,6 +186,37 @@ public final class DesktopActionExecutor {
     }
 
     @MainActor
+    public func drag(fromX: Double, fromY: Double, toX: Double, toY: Double, displayFrame: CGRect) throws {
+        guard AXIsProcessTrusted() else { throw DesktopActionError.accessibilityRequired }
+        let start = Self.normalizedToDisplayPoint(x: fromX, y: fromY, displayFrame: displayFrame)
+        let end = Self.normalizedToDisplayPoint(x: toX, y: toY, displayFrame: displayFrame)
+        guard let src = CGEventSource(stateID: .hidSystemState) else { return }
+
+        CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left)?
+            .post(tap: .cghidEventTap)
+        usleep(25_000)
+
+        CGEvent(mouseEventSource: src, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left)?
+            .post(tap: .cghidEventTap)
+        usleep(30_000)
+
+        let steps = 10
+        for step in 1...steps {
+            let t = CGFloat(step) / CGFloat(steps)
+            let p = CGPoint(
+                x: start.x + (end.x - start.x) * t,
+                y: start.y + (end.y - start.y) * t
+            )
+            CGEvent(mouseEventSource: src, mouseType: .leftMouseDragged, mouseCursorPosition: p, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+            usleep(16_000)
+        }
+
+        CGEvent(mouseEventSource: src, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left)?
+            .post(tap: .cghidEventTap)
+    }
+
+    @MainActor
     public func scroll(x: Double, y: Double, deltaY: Int, displayFrame: CGRect) throws {
         guard AXIsProcessTrusted() else { throw DesktopActionError.accessibilityRequired }
         let pt = Self.normalizedToDisplayPoint(x: x, y: y, displayFrame: displayFrame)

@@ -534,9 +534,18 @@ private struct SkydiveSettingsTab: View {
                     Text("1280 px (Sharpest)").tag(1280)
                 }
 
-                Stepper("Max Agent Tool Steps per Turn: \(settings.skydiveMaxToolSteps)", value: $settings.skydiveMaxToolSteps, in: 2...12)
+                Stepper("Max Interactive Agent Steps: \(settings.skydiveMaxToolSteps)", value: $settings.skydiveMaxToolSteps, in: 2...12)
 
-                Text("Press Esc anywhere on macOS to instantly stop Skydive and clear all highlights.")
+                Picker("Autopilot Smart Vision Check Interval", selection: $settings.skydiveAutopilotFrameInterval) {
+                    Text("Every 1.5s (Fastest)").tag(1.5)
+                    Text("Every 2.0s (Balanced · Recommended)").tag(2.0)
+                    Text("Every 3.0s (Extra Cheap)").tag(3.0)
+                    Text("Every 5.0s (Ultra Cheap)").tag(5.0)
+                }
+
+                Stepper("Max Autopilot Multi-Step Chain: \(settings.skydiveAutopilotMaxSteps)", value: $settings.skydiveAutopilotMaxSteps, in: 6...25)
+
+                Text("In Autopilot mode, static frames are automatically skipped (16×16 perceptual diff) so tokens are only used on real screen steps. Press Esc anywhere to stop instantly.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

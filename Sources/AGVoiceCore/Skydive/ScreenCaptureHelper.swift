@@ -11,18 +11,26 @@ public struct CapturedScreenSnapshot: Sendable {
     public let displayFrame: CGRect
     public let activeAppName: String
     public let uiContextSummary: String
+    public let fingerprint: ScreenFrameFingerprint
 
     public init(
         jpegData: Data,
         displayFrame: CGRect,
         activeAppName: String,
-        uiContextSummary: String
+        uiContextSummary: String,
+        fingerprint: ScreenFrameFingerprint
     ) {
         self.jpegData = jpegData
         self.displayFrame = displayFrame
         self.activeAppName = activeAppName
         self.uiContextSummary = uiContextSummary
+        self.fingerprint = fingerprint
     }
+}
+
+public enum ConditionalCaptureOutcome: Sendable {
+    case captured(CapturedScreenSnapshot)
+    case unchanged(ScreenFrameFingerprint)
 }
 
 public enum ScreenCaptureError: LocalizedError, Sendable {
@@ -51,15 +59,37 @@ public final class ScreenCaptureHelper {
         maxDimension: Int = 1024,
         jpegQuality: CGFloat = 0.65
     ) async throws -> CapturedScreenSnapshot {
+        switch try await captureConditional(
+            previousFingerprint: nil,
+            maxDimension: maxDimension,
+            jpegQuality: jpegQuality,
+            includeAXSummary: true
+        ) {
+        case .captured(let snap):
+            return snap
+        case .unchanged:
+            throw ScreenCaptureError.encodingFailed
+        }
+    }
+
+    /// Smart change-detected screen capture: skips JPEG encoding & AX traversal when the
+    /// 16x16 perceptual grid hasn't changed meaningfully from `previousFingerprint`.
+    public func captureConditional(
+        previousFingerprint: ScreenFrameFingerprint?,
+        maxDimension: Int = 1024,
+        jpegQuality: CGFloat = 0.65,
+        includeAXSummary: Bool = false
+    ) async throws -> ConditionalCaptureOutcome {
         guard CGPreflightScreenCaptureAccess() else {
             throw ScreenCaptureError.permissionDenied
         }
 
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let activeScreenFrame = await MainActor.run {
+        let (activeScreenFrame, frontBundleId) = await MainActor.run {
             let mouseLoc = NSEvent.mouseLocation
             let screen = NSScreen.screens.first(where: { $0.frame.contains(mouseLoc) }) ?? NSScreen.main ?? NSScreen.screens.first
-            return screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            let frame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            return (frame, NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
         }
 
         let targetDisplay = content.displays.first(where: { display in
@@ -89,19 +119,39 @@ public final class ScreenCaptureHelper {
         config.showsCursor = true
 
         let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let fp = ScreenDiffDetector.fingerprint(cgImage: cgImage, appBundleId: frontBundleId)
+
+        if let previousFingerprint {
+            let diff = ScreenDiffDetector.compare(previous: previousFingerprint, current: fp)
+            if !diff.isSignificant {
+                return .unchanged(fp)
+            }
+        }
+
         guard let jpegData = encodeJPEG(cgImage: cgImage, quality: jpegQuality) else {
             throw ScreenCaptureError.encodingFailed
         }
 
-        let (appName, uiSummary) = await MainActor.run {
-            extractCompactAXSummary(displayFrame: display.frame)
+        let (appName, uiSummary): (String, String)
+        if includeAXSummary {
+            (appName, uiSummary) = await MainActor.run {
+                extractCompactAXSummary(displayFrame: display.frame)
+            }
+        } else {
+            appName = await MainActor.run {
+                NSWorkspace.shared.frontmostApplication?.localizedName ?? "App"
+            }
+            uiSummary = "Active app: \(appName)"
         }
 
-        return CapturedScreenSnapshot(
-            jpegData: jpegData,
-            displayFrame: display.frame,
-            activeAppName: appName,
-            uiContextSummary: uiSummary
+        return .captured(
+            CapturedScreenSnapshot(
+                jpegData: jpegData,
+                displayFrame: display.frame,
+                activeAppName: appName,
+                uiContextSummary: uiSummary,
+                fingerprint: fp
+            )
         )
     }
 
