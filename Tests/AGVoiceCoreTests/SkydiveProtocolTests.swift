@@ -44,6 +44,8 @@ final class SkydiveProtocolTests: XCTestCase {
         let tools = try XCTUnwrap(setup["tools"] as? [[String: Any]])
         let decls = try XCTUnwrap(tools.first?["functionDeclarations"] as? [[String: Any]])
         let names = Set(decls.compactMap { $0["name"] as? String })
+        XCTAssertTrue(names.contains("open_url"))
+        XCTAssertTrue(names.contains("focus_app"))
         XCTAssertTrue(names.contains("click_point"))
         XCTAssertTrue(names.contains("type_text"))
         XCTAssertTrue(names.contains("press_hotkey"))

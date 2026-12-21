@@ -216,21 +216,30 @@ public enum SkydiveProtocol {
 
     public static func buildSystemInstruction(mode: SkydiveMode, customVocabulary: String) -> String {
         let base = """
-        You are AGVoice Skydive, a fast, helpful, cost-conscious macOS desktop voice collaborator.
+        You are AGVoice Skydive, a fast, sharp, cost-conscious macOS desktop voice collaborator.
         - Reply concisely and naturally in the user's language (Indonesian, English, or mixed Indo-English). Keep spoken replies short (1-3 sentences) unless asked for detail.
         - Screen coordinates use a normalized 0 to 1000 grid where (0,0) is top-left and (1000,1000) is bottom-right of the active display.
-        - To save tokens, screenshots are NOT streamed continuously. Call `capture_screen` ONLY when you need a fresh view of the user's screen (for example when the user asks about what's on screen, or after performing an action).
+        - A fresh screenshot of the user's active screen is automatically sent whenever the user starts speaking and after every desktop action. ALWAYS inspect the MOST RECENT screenshot — never rely on outdated screenshots from earlier turns.
+        - If you still need a fresher view mid-turn, call `capture_screen`.
         - Whenever pointing out a UI button or area, call `highlight_region` so the user sees a glowing visual box directly on their screen.
         """
 
         let modeRule: String
         switch mode {
         case .coach:
-            modeRule = "- You are currently in SCREEN COACH mode: guide the user with voice and `highlight_region`, do not attempt to click or type."
+            modeRule = """
+            - You are currently in SCREEN COACH mode: guide the user with voice and `highlight_region`.
+            - If the user asks you to click, type, or edit the browser/apps, politely remind them to tap 'Coach' on the Skydive HUD bar to switch to 'Agent' mode.
+            """
         case .agent:
             modeRule = """
-            - You are in FULL AGENT mode: when the user explicitly asks you to operate an app, use `capture_screen` first to locate elements accurately, then call `click_point`, `type_text`, `press_hotkey`, or `scroll_at`.
-            - Be careful and confirm before irreversible actions (sending money, deleting files, submitting orders). Keep tool chains tight and minimal.
+            - You are in FULL AGENT mode and can directly operate macOS apps and browsers!
+            - Browser & App best practices (ALWAYS prefer deterministic tools over blind clicking):
+              1. Use `open_url` to open/navigate to any website directly (much faster and 100% reliable).
+              2. Use `focus_app` to bring Chrome, Safari, Arc, Notes, Terminal, Slack, etc. to the front before interacting.
+              3. To edit a browser URL or search field, use `press_hotkey(['cmd','l'])` then `type_text(..., clear_existing: true, press_enter: true)`, OR click the exact visible input box from the latest screenshot.
+              4. After every action tool, a fresh screenshot + active UI summary is automatically returned so you can verify the result before your next step.
+            - Confirm before irreversible actions (sending money, deleting files, submitting purchases). Keep tool chains tight.
             """
         }
 
@@ -284,6 +293,28 @@ public enum SkydiveProtocol {
         if mode == .agent {
             decls.append(contentsOf: [
                 [
+                    "name": "open_url",
+                    "description": "Opens a URL directly in the user's default macOS browser (e.g. 'https://youtube.com', 'https://github.com'). Always prefer this over clicking the browser address bar when opening a site.",
+                    "parameters": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "url": ["type": "STRING", "description": "Full URL starting with https:// or http://."]
+                        ],
+                        "required": ["url"]
+                    ]
+                ],
+                [
+                    "name": "focus_app",
+                    "description": "Brings a macOS application to the foreground by name (e.g. 'Google Chrome', 'Safari', 'Arc', 'Finder', 'Notes', 'Slack', 'Terminal').",
+                    "parameters": [
+                        "type": "OBJECT",
+                        "properties": [
+                            "app_name": ["type": "STRING", "description": "Name of the macOS application to activate."]
+                        ],
+                        "required": ["app_name"]
+                    ]
+                ],
+                [
                     "name": "click_point",
                     "description": "Clicks at normalized 0-1000 screen coordinates on the active display.",
                     "parameters": [
@@ -291,18 +322,20 @@ public enum SkydiveProtocol {
                         "properties": [
                             "x": ["type": "NUMBER", "description": "Horizontal position (0-1000)."],
                             "y": ["type": "NUMBER", "description": "Vertical position (0-1000)."],
-                            "double_click": ["type": "BOOLEAN", "description": "Set true for double-click."]
+                            "double_click": ["type": "BOOLEAN", "description": "Set true for double-click."],
+                            "right_click": ["type": "BOOLEAN", "description": "Set true for right-click / context menu."]
                         ],
                         "required": ["x", "y"]
                     ]
                 ],
                 [
                     "name": "type_text",
-                    "description": "Inserts text into the currently focused input box on macOS.",
+                    "description": "Inserts text into the currently focused input box on macOS. Optionally clears existing text first with Cmd+A.",
                     "parameters": [
                         "type": "OBJECT",
                         "properties": [
                             "text": ["type": "STRING", "description": "The text to insert."],
+                            "clear_existing": ["type": "BOOLEAN", "description": "Set true to select-all (Cmd+A) before pasting to replace existing text."],
                             "press_enter": ["type": "BOOLEAN", "description": "Set true to press Enter after typing."]
                         ],
                         "required": ["text"]
@@ -310,14 +343,14 @@ public enum SkydiveProtocol {
                 ],
                 [
                     "name": "press_hotkey",
-                    "description": "Presses a safe macOS keyboard shortcut such as ['cmd','l'], ['cmd','t'], ['enter'], or ['tab'].",
+                    "description": "Presses a safe macOS keyboard shortcut such as ['cmd','l'], ['cmd','t'], ['cmd','w'], ['cmd','r'], ['enter'], or ['tab'].",
                     "parameters": [
                         "type": "OBJECT",
                         "properties": [
                             "keys": [
                                 "type": "ARRAY",
                                 "items": ["type": "STRING"],
-                                "description": "Ordered modifier and key names (e.g. ['cmd','f'])."
+                                "description": "Ordered modifier and key names (e.g. ['cmd','l'])."
                             ]
                         ],
                         "required": ["keys"]

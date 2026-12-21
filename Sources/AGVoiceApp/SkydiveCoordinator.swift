@@ -51,6 +51,10 @@ public final class SkydiveCoordinator: ObservableObject {
     private var lastDisplayFrame: CGRect = CGRect(x: 0, y: 0, width: 1440, height: 900)
     private var toolStepsThisTurn: Int = 0
     private var lastActivityAt: Date = Date()
+    private var lastSnapshotSentAt: Date = .distantPast
+    private var lastSnapshotAppBundleId: String?
+    private var isCapturingSnapshot: Bool = false
+    private var sentSnapshotForCurrentUtterance: Bool = false
     private var idleWatchdogTimer: Timer?
     private var globalEscMonitor: Any?
     private var localEscMonitor: Any?
@@ -149,6 +153,10 @@ public final class SkydiveCoordinator: ObservableObject {
         }
         isMuted = false
         toolStepsThisTurn = 0
+        lastSnapshotSentAt = .distantPast
+        lastSnapshotAppBundleId = nil
+        isCapturingSnapshot = false
+        sentSnapshotForCurrentUtterance = false
         state = .connecting
         touchActivity()
         installEscKillSwitch()
@@ -183,7 +191,7 @@ public final class SkydiveCoordinator: ObservableObject {
                 guard self.activeSessionToken == sessionToken else { return }
 
                 // Capture 1 initial compressed on-demand snapshot (NOT continuous video!)
-                await self.captureAndSendSnapshot(reason: "Session start context", notifyTurn: false)
+                await self.captureAndSendSnapshot(reason: "Session start context", includeTextTurn: false)
                 guard self.activeSessionToken == sessionToken else { return }
 
                 try self.startMicStreaming(sessionToken: sessionToken)
@@ -204,7 +212,7 @@ public final class SkydiveCoordinator: ObservableObject {
         Task { [weak self] in
             guard let self else { return }
             self.state = .working("Looking at screen…")
-            await self.captureAndSendSnapshot(reason: "User requested fresh screenshot", notifyTurn: false)
+            await self.captureAndSendSnapshot(reason: "User requested fresh screenshot", includeTextTurn: false)
             if case .working = self.state {
                 self.state = .listening
             }
@@ -273,6 +281,9 @@ public final class SkydiveCoordinator: ObservableObject {
                         return
                     }
                     self.touchActivity()
+                    if level > 0.18 {
+                        self.triggerAutoSnapshotIfNeeded(sessionToken: sessionToken)
+                    }
                 }
             }
         }
@@ -280,17 +291,50 @@ public final class SkydiveCoordinator: ObservableObject {
         hardwareAECActive = duplexAudio.voiceProcessingActive
     }
 
+    /// Sends 1 compressed JPEG frame when the user begins speaking or switches apps so Gemini
+    /// always sees the live current screen before replying — while staying 0 FPS during silence.
+    private func triggerAutoSnapshotIfNeeded(sessionToken: UUID) {
+        guard settings.skydiveAutoSnapshotOnSpeech,
+              state == .listening,
+              !isCapturingSnapshot else { return }
+
+        let now = Date()
+        let elapsed = now.timeIntervalSince(lastSnapshotSentAt)
+        let currentAppBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let appChanged = currentAppBundle != lastSnapshotAppBundleId
+
+        let shouldSend = (!sentSnapshotForCurrentUtterance && elapsed >= 2.0)
+            || (appChanged && elapsed >= 1.2)
+            || (elapsed >= 6.0)
+
+        guard shouldSend else { return }
+
+        sentSnapshotForCurrentUtterance = true
+        Task { [weak self] in
+            guard let self, self.activeSessionToken == sessionToken else { return }
+            await self.captureAndSendSnapshot(reason: "User speech context", includeTextTurn: false)
+        }
+    }
+
     @discardableResult
-    private func captureAndSendSnapshot(reason: String, notifyTurn: Bool) async -> [String: Any] {
+    private func captureAndSendSnapshot(reason: String, includeTextTurn: Bool) async -> [String: Any] {
+        guard !isCapturingSnapshot else {
+            return ["ok": true, "note": "Snapshot already in progress"]
+        }
+        isCapturingSnapshot = true
+        defer { isCapturingSnapshot = false }
+
         do {
             let snap = try await screenCapture.captureActiveDisplay(
                 maxDimension: settings.skydiveMaxImageDimension,
                 jpegQuality: 0.65
             )
             lastDisplayFrame = snap.displayFrame
+            lastSnapshotSentAt = Date()
+            lastSnapshotAppBundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
             try await liveClient.sendImageFrame(snap.jpegData)
             costStats.framesSent += 1
-            if !notifyTurn {
+            if includeTextTurn {
                 await liveClient.sendContextText("Screen snapshot (\(reason)):\n\(snap.uiContextSummary)", endOfTurn: false)
             }
             return [
@@ -322,6 +366,9 @@ public final class SkydiveCoordinator: ObservableObject {
         case .inputTranscript(let text):
             touchActivity()
             lastUserTranscript = appendTranscriptFragment(lastUserTranscript, fragment: text)
+            if let token = activeSessionToken {
+                triggerAutoSnapshotIfNeeded(sessionToken: token)
+            }
 
         case .outputTranscript(let text):
             touchActivity()
@@ -329,11 +376,13 @@ public final class SkydiveCoordinator: ObservableObject {
 
         case .interrupted:
             touchActivity()
+            sentSnapshotForCurrentUtterance = false
             duplexAudio.flushPlaybackForBargeIn()
             state = .listening
 
         case .turnComplete:
             toolStepsThisTurn = 0
+            sentSnapshotForCurrentUtterance = false
             touchActivity()
             if case .speaking = state {
                 state = .listening
@@ -390,7 +439,7 @@ public final class SkydiveCoordinator: ObservableObject {
             case "capture_screen":
                 let reason = (args["reason"] as? String) ?? "On-demand tool request"
                 state = .working("Looking at screen…")
-                response = await captureAndSendSnapshot(reason: reason, notifyTurn: true)
+                response = await captureAndSendSnapshot(reason: reason, includeTextTurn: false)
 
             case "highlight_region":
                 let x = Self.doubleArg(args["x"]) ?? 400
@@ -406,33 +455,74 @@ public final class SkydiveCoordinator: ObservableObject {
                 highlightOverlay.clearAll()
                 response = ["ok": true]
 
+            case "open_url":
+                guard settings.skydiveMode == .agent else {
+                    response = ["ok": false, "error": "Disabled in Screen Coach mode. Tell the user to click 'Coach' on the HUD to switch to 'Agent' mode."]
+                    break
+                }
+                let urlStr = (args["url"] as? String) ?? ""
+                state = .working("Opening URL…")
+                do {
+                    try actionExecutor.openURL(urlStr)
+                    try? await Task.sleep(nanoseconds: 750_000_000)
+                    var snapRes = await captureAndSendSnapshot(reason: "After open_url", includeTextTurn: false)
+                    snapRes["opened_url"] = urlStr
+                    response = snapRes
+                } catch {
+                    response = ["ok": false, "error": error.localizedDescription]
+                }
+
+            case "focus_app":
+                guard settings.skydiveMode == .agent else {
+                    response = ["ok": false, "error": "Disabled in Screen Coach mode. Tell the user to click 'Coach' on the HUD to switch to 'Agent' mode."]
+                    break
+                }
+                let appName = (args["app_name"] as? String) ?? ""
+                state = .working("Switching to \(appName)…")
+                do {
+                    let focused = try actionExecutor.focusApp(appName)
+                    try? await Task.sleep(nanoseconds: 450_000_000)
+                    var snapRes = await captureAndSendSnapshot(reason: "After focus_app", includeTextTurn: false)
+                    snapRes["focused_app"] = focused
+                    response = snapRes
+                } catch {
+                    response = ["ok": false, "error": error.localizedDescription]
+                }
+
             case "click_point":
                 guard settings.skydiveMode == .agent else {
-                    response = ["ok": false, "error": "Click is disabled in Screen Coach mode. Use highlight_region instead."]
+                    response = ["ok": false, "error": "Click is disabled in Screen Coach mode. Use highlight_region or ask user to switch HUD to Agent mode."]
                     break
                 }
                 let x = Self.doubleArg(args["x"]) ?? 500
                 let y = Self.doubleArg(args["y"]) ?? 500
                 let doubleClick = (args["double_click"] as? Bool) ?? false
+                let rightClick = (args["right_click"] as? Bool) ?? false
                 state = .working("Clicking (\(Int(x)), \(Int(y)))…")
                 do {
-                    try actionExecutor.click(x: x, y: y, doubleClick: doubleClick, displayFrame: lastDisplayFrame)
-                    response = ["ok": true]
+                    // Brief visual pulse so the user sees where Skydive clicked
+                    let clickBox = SkydiveHighlightBox(x: max(0, x - 14), y: max(0, y - 14), width: 28, height: 28, label: "Click")
+                    highlightOverlay.showHighlight(clickBox, on: lastDisplayFrame, autoClearAfter: 1.4)
+                    try actionExecutor.click(x: x, y: y, doubleClick: doubleClick, rightClick: rightClick, displayFrame: lastDisplayFrame)
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    response = await captureAndSendSnapshot(reason: "After click_point", includeTextTurn: false)
                 } catch {
                     response = ["ok": false, "error": error.localizedDescription]
                 }
 
             case "type_text":
                 guard settings.skydiveMode == .agent else {
-                    response = ["ok": false, "error": "Typing is disabled in Screen Coach mode."]
+                    response = ["ok": false, "error": "Typing is disabled in Screen Coach mode. Ask user to switch HUD to Agent mode."]
                     break
                 }
                 let text = (args["text"] as? String) ?? ""
+                let clearExisting = (args["clear_existing"] as? Bool) ?? false
                 let pressEnter = (args["press_enter"] as? Bool) ?? false
                 state = .working("Typing text…")
                 do {
-                    try await actionExecutor.typeText(text, pressEnter: pressEnter)
-                    response = ["ok": true]
+                    try await actionExecutor.typeText(text, clearExisting: clearExisting, pressEnter: pressEnter)
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    response = await captureAndSendSnapshot(reason: "After type_text", includeTextTurn: false)
                 } catch {
                     response = ["ok": false, "error": error.localizedDescription]
                 }
@@ -446,7 +536,8 @@ public final class SkydiveCoordinator: ObservableObject {
                 state = .working("Pressing \(keys.joined(separator: "+"))…")
                 do {
                     try actionExecutor.pressHotkey(keys)
-                    response = ["ok": true]
+                    try? await Task.sleep(nanoseconds: 350_000_000)
+                    response = await captureAndSendSnapshot(reason: "After press_hotkey", includeTextTurn: false)
                 } catch {
                     response = ["ok": false, "error": error.localizedDescription]
                 }
@@ -462,7 +553,8 @@ public final class SkydiveCoordinator: ObservableObject {
                 state = .working("Scrolling…")
                 do {
                     try actionExecutor.scroll(x: x, y: y, deltaY: deltaY, displayFrame: lastDisplayFrame)
-                    response = ["ok": true]
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    response = await captureAndSendSnapshot(reason: "After scroll_at", includeTextTurn: false)
                 } catch {
                     response = ["ok": false, "error": error.localizedDescription]
                 }

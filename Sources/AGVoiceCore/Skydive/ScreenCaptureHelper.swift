@@ -146,8 +146,8 @@ public final class ScreenCaptureHelper {
                 element: winEl,
                 displayFrame: displayFrame,
                 depth: 0,
-                maxDepth: 5,
-                limit: 22,
+                maxDepth: 8,
+                limit: 28,
                 out: &collected
             )
             if !collected.isEmpty {
@@ -170,7 +170,7 @@ public final class ScreenCaptureHelper {
 
         let role = axString(element, kAXRoleAttribute as CFString) ?? ""
         let interestingRoles: Set<String> = [
-            "AXButton", "AXTextField", "AXTextArea", "AXSearchField",
+            "AXButton", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox",
             "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXTabButton",
             "AXLink", "AXMenuButton"
         ]

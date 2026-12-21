@@ -45,14 +45,64 @@ public final class DesktopActionExecutor {
     }
 
     @MainActor
-    public func click(x: Double, y: Double, doubleClick: Bool, displayFrame: CGRect) throws {
+    public func openURL(_ rawURL: String) throws {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let url = URL(string: normalized),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http" else {
+            throw DesktopActionError.invalidHotkey("Invalid URL: \(rawURL)")
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    @MainActor
+    public func focusApp(_ appName: String) throws -> String {
+        let query = appName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !query.isEmpty else {
+            throw DesktopActionError.invalidHotkey("Empty app name")
+        }
+
+        // 1. Try already-running apps first (fast, exact/substring match)
+        if let running = NSWorkspace.shared.runningApplications.first(where: { app in
+            let name = (app.localizedName ?? "").lowercased()
+            let bundle = (app.bundleIdentifier ?? "").lowercased()
+            return name == query || name.contains(query) || bundle.contains(query)
+        }) {
+            running.activate(options: [.activateAllWindows])
+            return running.localizedName ?? appName
+        }
+
+        // 2. Try launching via /usr/bin/open -a
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = ["-a", appName]
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            throw DesktopActionError.invalidHotkey("Could not open app: \(appName)")
+        }
+        return appName
+    }
+
+    @MainActor
+    public func click(x: Double, y: Double, doubleClick: Bool, rightClick: Bool = false, displayFrame: CGRect) throws {
         guard AXIsProcessTrusted() else { throw DesktopActionError.accessibilityRequired }
         let pt = Self.normalizedToDisplayPoint(x: x, y: y, displayFrame: displayFrame)
         guard let src = CGEventSource(stateID: .hidSystemState) else { return }
 
         CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?
             .post(tap: .cghidEventTap)
-        usleep(25_000)
+        usleep(30_000)
+
+        if rightClick {
+            CGEvent(mouseEventSource: src, mouseType: .rightMouseDown, mouseCursorPosition: pt, mouseButton: .right)?
+                .post(tap: .cghidEventTap)
+            usleep(25_000)
+            CGEvent(mouseEventSource: src, mouseType: .rightMouseUp, mouseCursorPosition: pt, mouseButton: .right)?
+                .post(tap: .cghidEventTap)
+            return
+        }
 
         let clicks = doubleClick ? 2 : 1
         for clickIndex in 1...clicks {
@@ -61,15 +111,20 @@ public final class DesktopActionExecutor {
             down?.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
             up?.setIntegerValueField(.mouseEventClickState, value: Int64(clickIndex))
             down?.post(tap: .cghidEventTap)
-            usleep(20_000)
+            usleep(25_000)
             up?.post(tap: .cghidEventTap)
-            if clickIndex < clicks { usleep(40_000) }
+            if clickIndex < clicks { usleep(45_000) }
         }
     }
 
     @MainActor
-    public func typeText(_ text: String, pressEnter: Bool) async throws {
+    public func typeText(_ text: String, clearExisting: Bool = false, pressEnter: Bool) async throws {
         guard AXIsProcessTrusted() else { throw DesktopActionError.accessibilityRequired }
+        if clearExisting {
+            try pressHotkey(["cmd", "a"])
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
         let pasteboard = NSPasteboard.general
         let previousText = pasteboard.string(forType: .string)
 
@@ -78,13 +133,13 @@ public final class DesktopActionExecutor {
         let injectedChange = pasteboard.changeCount
 
         try pressHotkey(["cmd", "v"])
-        try? await Task.sleep(nanoseconds: 90_000_000)
+        try? await Task.sleep(nanoseconds: 120_000_000)
 
         if pressEnter {
             try pressHotkey(["enter"])
         }
 
-        try? await Task.sleep(nanoseconds: 250_000_000)
+        try? await Task.sleep(nanoseconds: 280_000_000)
         if pasteboard.changeCount == injectedChange, let previousText {
             pasteboard.clearContents()
             pasteboard.setString(previousText, forType: .string)
@@ -200,6 +255,13 @@ public final class DesktopActionExecutor {
         case "right": return 124
         case "down": return 125
         case "up": return 126
+        case "minus", "-": return 27
+        case "equal", "=": return 24
+        case "comma", ",": return 43
+        case "period", ".": return 47
+        case "slash", "/": return 44
+        case "bracketleft", "[": return 33
+        case "bracketright", "]": return 30
         default: return nil
         }
     }

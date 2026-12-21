@@ -507,6 +507,11 @@ private struct SkydiveSettingsTab: View {
             }
 
             Section("Cost Guardrails & Safety") {
+                Toggle("Auto-send current screen when I speak (0 FPS idle)", isOn: $settings.skydiveAutoSnapshotOnSpeech)
+                Text("Otomatis kirim 1 screenshot segar (~Rp 5) tiap lo mulai bicara / ganti app dan sesudah setiap aksi Agent, tanpa streaming video saat diam.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
                 Toggle("Speaker Echo Guard (Auto-gate mic while AI speaks)", isOn: $settings.skydiveSpeakerEchoGuard)
                 Text("Wajib ON kalau pakai speaker + mic terpisah (anti-echo & hemat token). Matikan hanya jika pakai headset dan mau potong suara langsung. macOS Hardware Echo Cancellation (AEC) selalu aktif otomatis.")
                     .font(.caption)
