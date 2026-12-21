@@ -6,7 +6,7 @@ public final class AppSettings: ObservableObject {
     public static let defaultModelId = "gemini-4-hydrogen-low"
     public static let defaultGeminiLiveModelId = "gemini-transcribe-live-1"
     public static let defaultGeminiCleanupModelId = "gemini-3.5-flash-lite"
-    public static let defaultSkydiveModelId = "gemini-2.5-flash-native-audio-preview-12-2025"
+    public static let defaultSkydiveModelId = "gemini-live-duplex-1"
 
     private let defaults: UserDefaults
 
@@ -211,7 +211,7 @@ public final class AppSettings: ObservableObject {
         } else {
             self.skydiveMode = .coach
         }
-        self.skydiveVoiceName = defaults.string(forKey: Keys.skydiveVoiceName) ?? "Aoede"
+        self.skydiveVoiceName = defaults.string(forKey: Keys.skydiveVoiceName) ?? "Auto"
 
         let storedSleep = defaults.double(forKey: Keys.skydiveIdleSleepSeconds)
         self.skydiveIdleSleepSeconds = storedSleep > 0 ? storedSleep : 25.0

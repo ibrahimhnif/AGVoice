@@ -135,21 +135,33 @@ public struct SkydiveCostStats: Equatable, Sendable {
 }
 
 public enum SkydiveProtocol {
-    public static let availableVoices: [String] = ["Aoede", "Puck", "Kore", "Charon", "Fenrir"]
+    public static let availableVoices: [String] = ["Auto", "Fola", "Aoede", "Puck", "Kore", "Charon", "Fenrir"]
 
     /// Picks the best conversational (non-transcribe) bidi Live model from discovered models.
     public static func pickDefaultSkydiveModel(from liveModels: [ACPModelInfo]) -> String {
         let conversational = liveModels.filter { !GeminiLiveProtocol.isTranscribeLiveModel($0.modelId) }
-        if let best = conversational.first {
+        if let best = conversational.max(by: { skydiveModelPriority($0.modelId) < skydiveModelPriority($1.modelId) }) {
             return best.modelId
         }
         return AppSettings.defaultSkydiveModelId
     }
 
+    private static func skydiveModelPriority(_ id: String) -> Int {
+        let lower = id.lowercased()
+        var score = 0
+        if lower.contains("live-duplex") { score += 150 }
+        else if lower.contains("gemini-live-1") { score += 130 }
+        else if lower.contains("gemini-4-live") { score += 120 }
+        else if lower.contains("3.8-live") { score += 110 }
+        else if lower.contains("native-audio") { score += 80 }
+        if lower.contains("translate") || lower.contains("transcribe") { score -= 100 }
+        return score
+    }
+
     public static func encodeSetupMessage(
         modelId: String,
         mode: SkydiveMode,
-        voiceName: String = "Aoede",
+        voiceName: String = "Auto",
         customVocabulary: String = ""
     ) throws -> String {
         let cleanModel = GeminiLiveProtocol.normalizeModelResourceName(
@@ -161,18 +173,23 @@ public enum SkydiveProtocol {
         let systemText = buildSystemInstruction(mode: mode, customVocabulary: customVocabulary)
         let functionDeclarations = buildFunctionDeclarations(mode: mode)
 
-        let setup: [String: Any] = [
-            "model": cleanModel,
-            "generationConfig": [
-                "responseModalities": ["AUDIO"],
-                "speechConfig": [
-                    "voiceConfig": [
-                        "prebuiltVoiceConfig": [
-                            "voiceName": voiceName.isEmpty ? "Aoede" : voiceName
-                        ]
+        var generationConfig: [String: Any] = [
+            "responseModalities": ["AUDIO"]
+        ]
+        let trimmedVoice = voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedVoice.isEmpty && trimmedVoice.lowercased() != "auto" {
+            generationConfig["speechConfig"] = [
+                "voiceConfig": [
+                    "prebuiltVoiceConfig": [
+                        "voiceName": trimmedVoice
                     ]
                 ]
-            ],
+            ]
+        }
+
+        let setup: [String: Any] = [
+            "model": cleanModel,
+            "generationConfig": generationConfig,
             // Critical cost optimization: sliding-window compression keeps multi-turn token cost flat!
             "contextWindowCompression": [
                 "slidingWindow": [:] as [String: Any]

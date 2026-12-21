@@ -449,7 +449,8 @@ private struct SkydiveSettingsTab: View {
         let filtered = coordinator.geminiLiveModels.filter { !GeminiLiveProtocol.isTranscribeLiveModel($0.modelId) }
         if filtered.isEmpty {
             return [
-                ACPModelInfo(modelId: AppSettings.defaultSkydiveModelId, name: AppSettings.defaultSkydiveModelId)
+                ACPModelInfo(modelId: "gemini-live-duplex-1", name: "Gemini Live Duplex 1 (Full-Duplex Screen + Voice)"),
+                ACPModelInfo(modelId: "gemini-live-1", name: "Gemini Live 1 (Turn-Based + Tools)")
             ]
         }
         if !filtered.contains(where: { $0.modelId == settings.skydiveModelId }) {

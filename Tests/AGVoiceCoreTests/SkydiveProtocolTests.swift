@@ -5,17 +5,25 @@ import XCTest
 final class SkydiveProtocolTests: XCTestCase {
     func testCoachSetupIncludesSlidingWindowCompressionAndOnlySafeTools() throws {
         let json = try SkydiveProtocol.encodeSetupMessage(
-            modelId: "gemini-2.5-flash-native-audio-preview-12-2025",
+            modelId: "gemini-live-duplex-1",
             mode: .coach,
-            voiceName: "Aoede",
+            voiceName: "Auto",
             customVocabulary: "AGVoice, Kubernetes"
         )
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
         let setup = try XCTUnwrap(obj["setup"] as? [String: Any])
-        XCTAssertEqual(setup["model"] as? String, "models/gemini-2.5-flash-native-audio-preview-12-2025")
+        XCTAssertEqual(setup["model"] as? String, "models/gemini-live-duplex-1")
 
         let genCfg = try XCTUnwrap(setup["generationConfig"] as? [String: Any])
         XCTAssertEqual(genCfg["responseModalities"] as? [String], ["AUDIO"])
+        XCTAssertNil(genCfg["speechConfig"])
+
+        let picked = SkydiveProtocol.pickDefaultSkydiveModel(from: [
+            ACPModelInfo(modelId: "gemini-transcribe-live-1", name: "Transcribe"),
+            ACPModelInfo(modelId: "gemini-live-1", name: "Live 1"),
+            ACPModelInfo(modelId: "gemini-live-duplex-1", name: "Live Duplex 1")
+        ])
+        XCTAssertEqual(picked, "gemini-live-duplex-1")
 
         let compression = try XCTUnwrap(setup["contextWindowCompression"] as? [String: Any])
         XCTAssertNotNil(compression["slidingWindow"])
