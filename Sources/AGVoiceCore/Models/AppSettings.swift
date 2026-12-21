@@ -36,6 +36,7 @@ public final class AppSettings: ObservableObject {
         static let skydiveIdleSleepSeconds = "agvoice.skydiveIdleSleepSeconds"
         static let skydiveMaxImageDimension = "agvoice.skydiveMaxImageDimension"
         static let skydiveMaxToolSteps = "agvoice.skydiveMaxToolSteps"
+        static let skydiveSpeakerEchoGuard = "agvoice.skydiveSpeakerEchoGuard"
     }
 
     @Published public var engine: TranscriptionEngine {
@@ -148,6 +149,10 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(skydiveMaxToolSteps, forKey: Keys.skydiveMaxToolSteps) }
     }
 
+    @Published public var skydiveSpeakerEchoGuard: Bool {
+        didSet { defaults.set(skydiveSpeakerEchoGuard, forKey: Keys.skydiveSpeakerEchoGuard) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -221,6 +226,7 @@ public final class AppSettings: ObservableObject {
 
         let storedMaxSteps = defaults.integer(forKey: Keys.skydiveMaxToolSteps)
         self.skydiveMaxToolSteps = storedMaxSteps > 0 ? storedMaxSteps : 6
+        self.skydiveSpeakerEchoGuard = defaults.object(forKey: Keys.skydiveSpeakerEchoGuard) as? Bool ?? true
     }
 
     public var launchAtLoginEnabled: Bool {

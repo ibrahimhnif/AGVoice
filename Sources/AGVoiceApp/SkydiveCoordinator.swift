@@ -37,13 +37,13 @@ public final class SkydiveCoordinator: ObservableObject {
     @Published public private(set) var lastAssistantTranscript: String = ""
     @Published public private(set) var costStats: SkydiveCostStats = SkydiveCostStats()
     @Published public private(set) var screenRecordingGranted: Bool = false
+    @Published public private(set) var hardwareAECActive: Bool = false
 
     public var onRequestStopDictation: (() -> Void)?
     public var onOpenSetupRequested: (() -> Void)?
 
     private let liveClient = SkydiveLiveClient()
-    private let audioStreamer = LiveAudioStreamer()
-    private let audioPlayer = LiveAudioPlayer()
+    private let duplexAudio = SkydiveDuplexAudioEngine()
     private let screenCapture = ScreenCaptureHelper()
     private let actionExecutor = DesktopActionExecutor()
     private let highlightOverlay = ScreenHighlightOverlayController()
@@ -82,6 +82,15 @@ public final class SkydiveCoordinator: ObservableObject {
         isMuted.toggle()
         if !isMuted {
             touchActivity()
+        }
+    }
+
+    /// Manually interrupts assistant speech (handy when Speaker Echo Guard is ON).
+    public func interruptAssistant() {
+        duplexAudio.flushPlaybackForBargeIn()
+        touchActivity()
+        if case .speaking = state {
+            state = .listening
         }
     }
 
@@ -223,10 +232,10 @@ public final class SkydiveCoordinator: ObservableObject {
     private func stopInternalResources(clearHighlights: Bool) {
         idleWatchdogTimer?.invalidate()
         idleWatchdogTimer = nil
-        audioStreamer.onPCMChunk = nil
-        audioStreamer.onAudioLevel = nil
-        _ = audioStreamer.stop()
-        audioPlayer.stop()
+        duplexAudio.onPCMChunk = nil
+        duplexAudio.onAudioLevel = nil
+        duplexAudio.stop()
+        hardwareAECActive = false
         Task { await liveClient.disconnect() }
         if clearHighlights {
             highlightOverlay.clearAll()
@@ -239,26 +248,36 @@ public final class SkydiveCoordinator: ObservableObject {
     }
 
     private func startMicStreaming(sessionToken: UUID) throws {
-        audioStreamer.onPCMChunk = { [weak self] chunk in
+        duplexAudio.onPCMChunk = { [weak self] chunk in
             guard let self else { return }
             Task { @MainActor in
                 guard self.activeSessionToken == sessionToken, !self.isMuted else { return }
+                // Speaker Echo Guard: suppress mic transmission while assistant audio is playing (+350ms room tail)
+                // so open speakers never trigger false VAD / self-interruption and zero input tokens are wasted.
+                if self.settings.skydiveSpeakerEchoGuard &&
+                    (self.state == .speaking || self.duplexAudio.isWithinEchoGuardWindow(tailSeconds: 0.35)) {
+                    return
+                }
                 // Track audio input duration (16kHz * 2 bytes = 32,000 bytes/sec)
                 self.costStats.audioInputSeconds += Double(chunk.count) / 32_000.0
                 await self.liveClient.sendAudioChunk(chunk)
             }
         }
-        audioStreamer.onAudioLevel = { [weak self] level, _ in
+        duplexAudio.onAudioLevel = { [weak self] level in
             guard let self else { return }
             if level > 0.14 {
                 Task { @MainActor in
-                    if !self.isMuted {
-                        self.touchActivity()
+                    guard !self.isMuted else { return }
+                    if self.settings.skydiveSpeakerEchoGuard &&
+                        (self.state == .speaking || self.duplexAudio.isWithinEchoGuardWindow(tailSeconds: 0.35)) {
+                        return
                     }
+                    self.touchActivity()
                 }
             }
         }
-        try audioStreamer.start()
+        try duplexAudio.start(enableVoiceProcessingAEC: true)
+        hardwareAECActive = duplexAudio.voiceProcessingActive
     }
 
     @discardableResult
@@ -298,7 +317,7 @@ public final class SkydiveCoordinator: ObservableObject {
             state = .speaking
             // 24kHz * 2 bytes = 48,000 bytes/sec
             costStats.audioOutputSeconds += Double(pcm24k.count) / 48_000.0
-            audioPlayer.enqueuePCM24k(pcm24k)
+            duplexAudio.enqueuePCM24k(pcm24k)
 
         case .inputTranscript(let text):
             touchActivity()
@@ -310,7 +329,7 @@ public final class SkydiveCoordinator: ObservableObject {
 
         case .interrupted:
             touchActivity()
-            audioPlayer.flushForBargeIn()
+            duplexAudio.flushPlaybackForBargeIn()
             state = .listening
 
         case .turnComplete:
@@ -464,7 +483,7 @@ public final class SkydiveCoordinator: ObservableObject {
         idleWatchdogTimer?.invalidate()
         idleWatchdogTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.state == .listening, !self.audioPlayer.isPlaying else { return }
+                guard let self, self.state == .listening, !self.duplexAudio.isPlaying else { return }
                 let idle = Date().timeIntervalSince(self.lastActivityAt)
                 if idle >= self.settings.skydiveIdleSleepSeconds {
                     self.sleepSessionForIdle()

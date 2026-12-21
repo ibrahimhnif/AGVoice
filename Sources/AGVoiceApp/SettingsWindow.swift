@@ -507,6 +507,11 @@ private struct SkydiveSettingsTab: View {
             }
 
             Section("Cost Guardrails & Safety") {
+                Toggle("Speaker Echo Guard (Auto-gate mic while AI speaks)", isOn: $settings.skydiveSpeakerEchoGuard)
+                Text("Wajib ON kalau pakai speaker + mic terpisah (anti-echo & hemat token). Matikan hanya jika pakai headset dan mau potong suara langsung. macOS Hardware Echo Cancellation (AEC) selalu aktif otomatis.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Auto-Sleep on Idle (Rp 0 while sleeping)")

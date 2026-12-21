@@ -122,6 +122,18 @@ private struct SkydiveHUDView: View {
                     .padding(.vertical, 3)
                     .background(Capsule().fill(Color.blue))
                 } else {
+                    if skydive.state == .speaking {
+                        Button {
+                            skydive.interruptAssistant()
+                        } label: {
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.orange)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Interrupt assistant speech")
+                    }
+
                     Button {
                         skydive.sendManualSnapshot()
                     } label: {

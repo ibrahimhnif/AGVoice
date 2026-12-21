@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 public enum KeychainLoadResult: Equatable, Sendable {
@@ -60,7 +61,9 @@ public enum KeychainHelper {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
         if !allowUI {
-            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+            let laContext = LAContext()
+            laContext.interactionNotAllowed = true
+            query[kSecUseAuthenticationContext as String] = laContext
         }
 
         var result: AnyObject?
