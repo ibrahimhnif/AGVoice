@@ -60,7 +60,8 @@ public final class DictationCoordinator: ObservableObject {
     @Published public private(set) var geminiLiveModels: [ACPModelInfo] = []
     @Published public private(set) var geminiCleanupModels: [ACPModelInfo] = []
     @Published public private(set) var hasGeminiAPIKey: Bool = false
-    @Published public private(set) var geminiKeyStatus: String = "Not configured"
+    @Published public private(set) var needsKeychainUnlock: Bool = false
+    @Published public private(set) var geminiKeyStatus: String = "Checking Keychain…"
     @Published public private(set) var isTestingGeminiKey: Bool = false
     @Published public private(set) var history: [HistoryItem] = []
     @Published public private(set) var micStatus: MicrophonePermissionStatus = .notDetermined
@@ -128,12 +129,35 @@ public final class DictationCoordinator: ObservableObject {
         self.textInjector = TextInjector()
         self.soundFeedback = SoundFeedback()
 
-        let existingKey = KeychainHelper.loadGeminiAPIKey()
-        self.hasGeminiAPIKey = !existingKey.isEmpty
-        self.geminiKeyStatus = existingKey.isEmpty ? "Not configured" : "API key saved in Keychain"
-
         bindCallbacks()
         observeSettings()
+
+        // Non-blocking Keychain load so an ad-hoc rebuild never freezes Menu Bar startup.
+        Task { [weak self] in
+            await self?.loadGeminiAPIKeyFromKeychain(allowUI: false)
+        }
+    }
+
+    public func loadGeminiAPIKeyFromKeychain(allowUI: Bool) async {
+        let outcome = await Task.detached(priority: .userInitiated) {
+            KeychainHelper.loadGeminiAPIKeyDetailed(allowUI: allowUI)
+        }.value
+
+        switch outcome {
+        case .found:
+            self.hasGeminiAPIKey = true
+            self.needsKeychainUnlock = false
+            self.geminiKeyStatus = "API key saved in Keychain"
+            await testGeminiAPIKey()
+        case .interactionRequired:
+            self.hasGeminiAPIKey = false
+            self.needsKeychainUnlock = true
+            self.geminiKeyStatus = "Keychain locked after update — click Unlock Keychain or re-paste key"
+        case .notFound:
+            self.hasGeminiAPIKey = false
+            self.needsKeychainUnlock = false
+            self.geminiKeyStatus = "Not configured"
+        }
     }
 
     public var isRecording: Bool {
@@ -235,6 +259,7 @@ public final class DictationCoordinator: ObservableObject {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         KeychainHelper.saveGeminiAPIKey(trimmed)
         hasGeminiAPIKey = !trimmed.isEmpty
+        needsKeychainUnlock = false
         if trimmed.isEmpty {
             geminiLiveModels = []
             geminiCleanupModels = []

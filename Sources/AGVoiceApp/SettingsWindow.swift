@@ -605,6 +605,16 @@ private struct PermissionsSettingsTab: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || coordinator.isTestingGeminiKey)
 
+                    if coordinator.needsKeychainUnlock {
+                        Button("Unlock Keychain") {
+                            Task {
+                                await coordinator.loadGeminiAPIKeyFromKeychain(allowUI: true)
+                                apiKeyInput = KeychainHelper.loadGeminiAPIKey(allowUI: false)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
                     if coordinator.hasGeminiAPIKey {
                         Button("Clear Key") {
                             apiKeyInput = ""
@@ -652,7 +662,7 @@ private struct PermissionsSettingsTab: View {
             coordinator.refreshPermissions()
             skydive.refreshPermissions()
             if apiKeyInput.isEmpty {
-                apiKeyInput = KeychainHelper.loadGeminiAPIKey()
+                apiKeyInput = KeychainHelper.loadGeminiAPIKey(allowUI: false)
             }
         }
     }

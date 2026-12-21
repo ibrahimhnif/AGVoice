@@ -1,9 +1,17 @@
 import Foundation
 import Security
 
+public enum KeychainLoadResult: Equatable, Sendable {
+    case found(String)
+    case notFound
+    case interactionRequired
+}
+
 public enum KeychainHelper {
     private static let service = "com.agvoice.app"
     private static let geminiAPIKeyAccount = "gemini_api_key"
+    private static let lock = NSLock()
+    private static var cachedKey: String?
 
     @discardableResult
     public static func saveGeminiAPIKey(_ key: String) -> Bool {
@@ -26,17 +34,34 @@ public enum KeychainHelper {
         addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
 
         let status = SecItemAdd(addQuery as CFDictionary, nil)
-        return status == errSecSuccess
+        if status == errSecSuccess {
+            lock.lock()
+            cachedKey = trimmed
+            lock.unlock()
+            return true
+        }
+        return false
     }
 
-    public static func loadGeminiAPIKey() -> String {
-        let query: [String: Any] = [
+    /// Loads the Gemini API key. When `allowUI` is false, never blocks on a macOS Keychain password dialog.
+    public static func loadGeminiAPIKeyDetailed(allowUI: Bool = false) -> KeychainLoadResult {
+        lock.lock()
+        if let cached = cachedKey, !cached.isEmpty {
+            lock.unlock()
+            return .found(cached)
+        }
+        lock.unlock()
+
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: geminiAPIKeyAccount,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
+        if !allowUI {
+            query[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUIFail
+        }
 
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -44,18 +69,37 @@ public enum KeychainHelper {
            let data = result as? Data,
            let value = String(data: data, encoding: .utf8),
            !value.isEmpty {
-            return value
+            lock.lock()
+            cachedKey = value
+            lock.unlock()
+            return .found(value)
         }
 
-        // Optional fallback to environment variable if set
-        if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !envKey.isEmpty {
-            return envKey
+        if status == errSecInteractionNotAllowed || status == errSecAuthFailed {
+            return .interactionRequired
         }
-        return ""
+
+        if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"], !envKey.isEmpty {
+            return .found(envKey)
+        }
+        return .notFound
+    }
+
+    public static func loadGeminiAPIKey(allowUI: Bool = false) -> String {
+        switch loadGeminiAPIKeyDetailed(allowUI: allowUI) {
+        case .found(let value):
+            return value
+        case .notFound, .interactionRequired:
+            return ""
+        }
     }
 
     @discardableResult
     public static func deleteGeminiAPIKey() -> Bool {
+        lock.lock()
+        cachedKey = nil
+        lock.unlock()
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
