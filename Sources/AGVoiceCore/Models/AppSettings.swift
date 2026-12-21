@@ -6,6 +6,7 @@ public final class AppSettings: ObservableObject {
     public static let defaultModelId = "gemini-4-hydrogen-low"
     public static let defaultGeminiLiveModelId = "gemini-transcribe-live-1"
     public static let defaultGeminiCleanupModelId = "gemini-3.5-flash-lite"
+    public static let defaultSkydiveModelId = "gemini-2.5-flash-native-audio-preview-12-2025"
 
     private let defaults: UserDefaults
 
@@ -29,6 +30,12 @@ public final class AppSettings: ObservableObject {
         static let conversationCountdownSeconds = "agvoice.conversationCountdownSeconds"
         static let conversationAutoEnter = "agvoice.conversationAutoEnter"
         static let conversationTypingGuard = "agvoice.conversationTypingGuard"
+        static let skydiveModelId = "agvoice.skydiveModelId"
+        static let skydiveMode = "agvoice.skydiveMode"
+        static let skydiveVoiceName = "agvoice.skydiveVoiceName"
+        static let skydiveIdleSleepSeconds = "agvoice.skydiveIdleSleepSeconds"
+        static let skydiveMaxImageDimension = "agvoice.skydiveMaxImageDimension"
+        static let skydiveMaxToolSteps = "agvoice.skydiveMaxToolSteps"
     }
 
     @Published public var engine: TranscriptionEngine {
@@ -117,6 +124,30 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(conversationTypingGuard, forKey: Keys.conversationTypingGuard) }
     }
 
+    @Published public var skydiveModelId: String {
+        didSet { defaults.set(skydiveModelId, forKey: Keys.skydiveModelId) }
+    }
+
+    @Published public var skydiveMode: SkydiveMode {
+        didSet { defaults.set(skydiveMode.rawValue, forKey: Keys.skydiveMode) }
+    }
+
+    @Published public var skydiveVoiceName: String {
+        didSet { defaults.set(skydiveVoiceName, forKey: Keys.skydiveVoiceName) }
+    }
+
+    @Published public var skydiveIdleSleepSeconds: TimeInterval {
+        didSet { defaults.set(skydiveIdleSleepSeconds, forKey: Keys.skydiveIdleSleepSeconds) }
+    }
+
+    @Published public var skydiveMaxImageDimension: Int {
+        didSet { defaults.set(skydiveMaxImageDimension, forKey: Keys.skydiveMaxImageDimension) }
+    }
+
+    @Published public var skydiveMaxToolSteps: Int {
+        didSet { defaults.set(skydiveMaxToolSteps, forKey: Keys.skydiveMaxToolSteps) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -172,6 +203,24 @@ public final class AppSettings: ObservableObject {
 
         self.conversationAutoEnter = defaults.object(forKey: Keys.conversationAutoEnter) as? Bool ?? true
         self.conversationTypingGuard = defaults.object(forKey: Keys.conversationTypingGuard) as? Bool ?? true
+
+        self.skydiveModelId = defaults.string(forKey: Keys.skydiveModelId) ?? Self.defaultSkydiveModelId
+        if let rawSkydiveMode = defaults.string(forKey: Keys.skydiveMode),
+           let parsedSkydiveMode = SkydiveMode(rawValue: rawSkydiveMode) {
+            self.skydiveMode = parsedSkydiveMode
+        } else {
+            self.skydiveMode = .coach
+        }
+        self.skydiveVoiceName = defaults.string(forKey: Keys.skydiveVoiceName) ?? "Aoede"
+
+        let storedSleep = defaults.double(forKey: Keys.skydiveIdleSleepSeconds)
+        self.skydiveIdleSleepSeconds = storedSleep > 0 ? storedSleep : 25.0
+
+        let storedMaxDim = defaults.integer(forKey: Keys.skydiveMaxImageDimension)
+        self.skydiveMaxImageDimension = storedMaxDim > 0 ? storedMaxDim : 1024
+
+        let storedMaxSteps = defaults.integer(forKey: Keys.skydiveMaxToolSteps)
+        self.skydiveMaxToolSteps = storedMaxSteps > 0 ? storedMaxSteps : 6
     }
 
     public var launchAtLoginEnabled: Bool {

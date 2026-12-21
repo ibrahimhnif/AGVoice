@@ -1,0 +1,95 @@
+import CoreGraphics
+import XCTest
+@testable import AGVoiceCore
+
+final class SkydiveProtocolTests: XCTestCase {
+    func testCoachSetupIncludesSlidingWindowCompressionAndOnlySafeTools() throws {
+        let json = try SkydiveProtocol.encodeSetupMessage(
+            modelId: "gemini-2.5-flash-native-audio-preview-12-2025",
+            mode: .coach,
+            voiceName: "Aoede",
+            customVocabulary: "AGVoice, Kubernetes"
+        )
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let setup = try XCTUnwrap(obj["setup"] as? [String: Any])
+        XCTAssertEqual(setup["model"] as? String, "models/gemini-2.5-flash-native-audio-preview-12-2025")
+
+        let genCfg = try XCTUnwrap(setup["generationConfig"] as? [String: Any])
+        XCTAssertEqual(genCfg["responseModalities"] as? [String], ["AUDIO"])
+
+        let compression = try XCTUnwrap(setup["contextWindowCompression"] as? [String: Any])
+        XCTAssertNotNil(compression["slidingWindow"])
+
+        let tools = try XCTUnwrap(setup["tools"] as? [[String: Any]])
+        let decls = try XCTUnwrap(tools.first?["functionDeclarations"] as? [[String: Any]])
+        let names = Set(decls.compactMap { $0["name"] as? String })
+        XCTAssertEqual(names, ["capture_screen", "highlight_region", "clear_highlights"])
+    }
+
+    func testAgentSetupDeclaresComputerUseTools() throws {
+        let json = try SkydiveProtocol.encodeSetupMessage(
+            modelId: "gemini-2.5-flash-native-audio-preview-12-2025",
+            mode: .agent
+        )
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        let setup = try XCTUnwrap(obj["setup"] as? [String: Any])
+        let tools = try XCTUnwrap(setup["tools"] as? [[String: Any]])
+        let decls = try XCTUnwrap(tools.first?["functionDeclarations"] as? [[String: Any]])
+        let names = Set(decls.compactMap { $0["name"] as? String })
+        XCTAssertTrue(names.contains("click_point"))
+        XCTAssertTrue(names.contains("type_text"))
+        XCTAssertTrue(names.contains("press_hotkey"))
+        XCTAssertTrue(names.contains("scroll_at"))
+    }
+
+    func testParseAudioToolCallsInterruptAndUsageMetadata() {
+        let audioSample = #"{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQIDBA=="}}]}}}"#
+        let audioEvents = SkydiveProtocol.parseServerMessages(Data(audioSample.utf8))
+        XCTAssertEqual(audioEvents, [.audioOutput(Data([1, 2, 3, 4]))])
+
+        let interruptSample = #"{"serverContent":{"interrupted":true}}"#
+        XCTAssertEqual(SkydiveProtocol.parseServerMessages(Data(interruptSample.utf8)), [.interrupted])
+
+        let toolSample = #"{"toolCall":{"functionCalls":[{"id":"call_1","name":"highlight_region","args":{"x":100,"y":200,"width":80,"height":40,"label":"Submit"}}]}}"#
+        let toolEvents = SkydiveProtocol.parseServerMessages(Data(toolSample.utf8))
+        XCTAssertEqual(toolEvents.count, 1)
+        if case .toolCalls(let calls) = toolEvents.first {
+            XCTAssertEqual(calls.count, 1)
+            XCTAssertEqual(calls[0].id, "call_1")
+            XCTAssertEqual(calls[0].name, "highlight_region")
+            XCTAssertEqual(calls[0].decodedArguments()["label"] as? String, "Submit")
+        } else {
+            XCTFail("Expected .toolCalls event")
+        }
+
+        let usageSample = #"{"usageMetadata":{"promptTokenCount":500,"responseTokenCount":120,"totalTokenCount":620}}"#
+        XCTAssertEqual(
+            SkydiveProtocol.parseServerMessages(Data(usageSample.utf8)),
+            [.usageMetadata(SkydiveUsageSnapshot(promptTokens: 500, responseTokens: 120, totalTokens: 620))]
+        )
+    }
+
+    func testDesktopActionSafetyAndCoordinateMapping() {
+        XCTAssertTrue(DesktopActionExecutor.isBlockedHotkey(["cmd", "q"]))
+        XCTAssertTrue(DesktopActionExecutor.isBlockedHotkey(["command", "option", "esc"]))
+        XCTAssertFalse(DesktopActionExecutor.isBlockedHotkey(["cmd", "l"]))
+        XCTAssertFalse(DesktopActionExecutor.isBlockedHotkey(["enter"]))
+
+        let pt = DesktopActionExecutor.normalizedToDisplayPoint(
+            x: 500,
+            y: 250,
+            displayFrame: CGRect(x: 100, y: 0, width: 1000, height: 800)
+        )
+        XCTAssertEqual(pt.x, 600, accuracy: 0.01)
+        XCTAssertEqual(pt.y, 200, accuracy: 0.01)
+    }
+
+    func testCostEstimatorTracksFramesAndAudio() {
+        var stats = SkydiveCostStats()
+        stats.audioInputSeconds = 60
+        stats.audioOutputSeconds = 30
+        stats.framesSent = 3
+        XCTAssertGreaterThan(stats.estimatedIDR, 150)
+        XCTAssertTrue(stats.formattedBadge.contains("3 frames"))
+    }
+}

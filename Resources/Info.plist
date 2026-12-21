@@ -30,5 +30,7 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>AGVoice needs microphone access to record your voice and transcribe it using your Google Antigravity subscription.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>AGVoice Skydive mode captures on-demand screenshots only when you ask for visual help on your screen.</string>
 </dict>
 </plist>

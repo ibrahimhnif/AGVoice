@@ -5,6 +5,7 @@ import SwiftUI
 public enum SettingsTab: Hashable {
     case general
     case transcription
+    case skydive
     case permissions
 }
 
@@ -12,16 +13,19 @@ public enum SettingsTab: Hashable {
 public final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let coordinator: DictationCoordinator
+    private let skydive: SkydiveCoordinator
     private let tabState = SettingsTabState()
 
-    public init(coordinator: DictationCoordinator) {
+    public init(coordinator: DictationCoordinator, skydive: SkydiveCoordinator) {
         self.coordinator = coordinator
+        self.skydive = skydive
         super.init()
     }
 
     public func show(tab: SettingsTab = .general) {
         tabState.selectedTab = tab
         coordinator.refreshPermissions()
+        skydive.refreshPermissions()
 
         if let window {
             window.makeKeyAndOrderFront(nil)
@@ -29,7 +33,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             return
         }
 
-        let rootView = SettingsRootView(coordinator: coordinator, tabState: tabState)
+        let rootView = SettingsRootView(coordinator: coordinator, skydive: skydive, tabState: tabState)
         let hosting = NSHostingView(rootView: rootView)
 
         let win = NSWindow(
@@ -61,6 +65,7 @@ private final class SettingsTabState: ObservableObject {
 
 private struct SettingsRootView: View {
     @ObservedObject var coordinator: DictationCoordinator
+    @ObservedObject var skydive: SkydiveCoordinator
     @ObservedObject var tabState: SettingsTabState
 
     var body: some View {
@@ -83,14 +88,24 @@ private struct SettingsRootView: View {
             }
             .tag(SettingsTab.transcription)
 
-            PermissionsSettingsTab(coordinator: coordinator, settings: coordinator.settings)
+            SkydiveSettingsTab(
+                coordinator: coordinator,
+                skydive: skydive,
+                settings: coordinator.settings
+            )
+            .tabItem {
+                Label("Skydive", systemImage: "sparkles.tv")
+            }
+            .tag(SettingsTab.skydive)
+
+            PermissionsSettingsTab(coordinator: coordinator, skydive: skydive, settings: coordinator.settings)
                 .tabItem {
                     Label("Setup & Engine", systemImage: "checkmark.shield")
                 }
                 .tag(SettingsTab.permissions)
         }
         .padding(16)
-        .frame(width: 560, height: 640)
+        .frame(width: 580, height: 650)
     }
 }
 
@@ -425,8 +440,103 @@ private struct TranscriptionSettingsTab: View {
     }
 }
 
+private struct SkydiveSettingsTab: View {
+    @ObservedObject var coordinator: DictationCoordinator
+    @ObservedObject var skydive: SkydiveCoordinator
+    @ObservedObject var settings: AppSettings
+
+    private var conversationalModels: [ACPModelInfo] {
+        let filtered = coordinator.geminiLiveModels.filter { !GeminiLiveProtocol.isTranscribeLiveModel($0.modelId) }
+        if filtered.isEmpty {
+            return [
+                ACPModelInfo(modelId: AppSettings.defaultSkydiveModelId, name: AppSettings.defaultSkydiveModelId)
+            ]
+        }
+        if !filtered.contains(where: { $0.modelId == settings.skydiveModelId }) {
+            return [ACPModelInfo(modelId: settings.skydiveModelId, name: settings.skydiveModelId)] + filtered
+        }
+        return filtered
+    }
+
+    var body: some View {
+        Form {
+            Section("Skydive Live Screen + Voice Collaborator") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(skydive.isActive ? "Session Active (\(skydive.costStats.formattedBadge))" : "Ready (0 tokens while idle)")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("On-demand JPEG screenshots + sliding-window compression + auto-sleep save ~85-95% tokens vs continuous video.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    Button(skydive.isActive ? "Stop Skydive" : "Start Skydive") {
+                        skydive.toggleSession(discoveredLiveModels: coordinator.geminiLiveModels)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(skydive.isActive ? .red : .accentColor)
+                }
+            }
+
+            Section("Control Mode") {
+                Picker("Mode", selection: $settings.skydiveMode) {
+                    ForEach(SkydiveMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+
+                Text(settings.skydiveMode.summary)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Section("Gemini Live Voice & Model") {
+                Picker("Native-Audio Live Model", selection: $settings.skydiveModelId) {
+                    ForEach(conversationalModels) { model in
+                        Text(model.name).tag(model.modelId)
+                    }
+                }
+
+                Picker("Assistant Voice", selection: $settings.skydiveVoiceName) {
+                    ForEach(SkydiveProtocol.availableVoices, id: \.self) { voice in
+                        Text(voice).tag(voice)
+                    }
+                }
+            }
+
+            Section("Cost Guardrails & Safety") {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Auto-Sleep on Idle (Rp 0 while sleeping)")
+                        Spacer()
+                        Text("\(Int(settings.skydiveIdleSleepSeconds))s")
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                    }
+                    Slider(value: $settings.skydiveIdleSleepSeconds, in: 15...60, step: 5)
+                }
+
+                Picker("On-Demand Screenshot Resolution", selection: $settings.skydiveMaxImageDimension) {
+                    Text("768 px (Cheapest)").tag(768)
+                    Text("1024 px (Balanced)").tag(1024)
+                    Text("1280 px (Sharpest)").tag(1280)
+                }
+
+                Stepper("Max Agent Tool Steps per Turn: \(settings.skydiveMaxToolSteps)", value: $settings.skydiveMaxToolSteps, in: 2...12)
+
+                Text("Press Esc anywhere on macOS to instantly stop Skydive and clear all highlights.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
 private struct PermissionsSettingsTab: View {
     @ObservedObject var coordinator: DictationCoordinator
+    @ObservedObject var skydive: SkydiveCoordinator
     @ObservedObject var settings: AppSettings
     @State private var apiKeyInput: String = ""
 
@@ -454,6 +564,17 @@ private struct PermissionsSettingsTab: View {
                 ) {
                     coordinator.requestAccessibilityPermission()
                     coordinator.permissions.openAccessibilitySettings()
+                }
+
+                permissionRow(
+                    title: "Screen Recording (Skydive)",
+                    detail: skydive.screenRecordingGranted ? "Granted" : "Optional — needed only for Skydive on-demand screen vision",
+                    granted: skydive.screenRecordingGranted,
+                    actionTitle: "Grant / Settings"
+                ) {
+                    coordinator.permissions.requestScreenRecordingAccess()
+                    coordinator.permissions.openScreenRecordingSettings()
+                    skydive.refreshPermissions()
                 }
             }
 
@@ -516,6 +637,7 @@ private struct PermissionsSettingsTab: View {
                 HStack {
                     Button("Re-check Status") {
                         coordinator.refreshPermissions()
+                        skydive.refreshPermissions()
                         Task { await coordinator.checkAgyAndWarmUp() }
                     }
                     Button("Restart Engine") {
@@ -527,6 +649,7 @@ private struct PermissionsSettingsTab: View {
         .formStyle(.grouped)
         .onAppear {
             coordinator.refreshPermissions()
+            skydive.refreshPermissions()
             if apiKeyInput.isEmpty {
                 apiKeyInput = KeychainHelper.loadGeminiAPIKey()
             }

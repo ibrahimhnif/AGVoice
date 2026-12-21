@@ -70,6 +70,21 @@ public final class PermissionsManager {
         }
     }
 
+    public func isScreenRecordingGranted() -> Bool {
+        CGPreflightScreenCaptureAccess()
+    }
+
+    @discardableResult
+    public func requestScreenRecordingAccess() -> Bool {
+        CGRequestScreenCaptureAccess()
+    }
+
+    public func openScreenRecordingSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     public func checkAgyStatus(customPath: String = "") async -> AgyAuthStatus {
         guard let execPath = AgyACPClient.resolveExecutable(customPath: customPath) else {
             return AgyAuthStatus(

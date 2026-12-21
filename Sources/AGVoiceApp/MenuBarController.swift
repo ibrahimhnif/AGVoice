@@ -7,11 +7,17 @@ import Foundation
 public final class MenuBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let coordinator: DictationCoordinator
+    private let skydive: SkydiveCoordinator
     private let onOpenSettings: (SettingsTab) -> Void
     private var cancellables: Set<AnyCancellable> = []
 
-    public init(coordinator: DictationCoordinator, onOpenSettings: @escaping (SettingsTab) -> Void) {
+    public init(
+        coordinator: DictationCoordinator,
+        skydive: SkydiveCoordinator,
+        onOpenSettings: @escaping (SettingsTab) -> Void
+    ) {
         self.coordinator = coordinator
+        self.skydive = skydive
         self.onOpenSettings = onOpenSettings
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
@@ -49,6 +55,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateIcon() }
             .store(in: &cancellables)
+
+        skydive.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
     }
 
     private func updateIcon() {
@@ -65,7 +76,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             symbolName = "ellipsis.circle.fill"
             tintColor = .systemBlue
         default:
-            if coordinator.isConversationActive {
+            if skydive.isActive {
+                symbolName = "sparkles.tv.fill"
+                tintColor = (skydive.state == .sleeping) ? .systemGray : .systemCyan
+            } else if coordinator.isConversationActive {
                 switch coordinator.conversationState {
                 case .speaking:
                     symbolName = "waveform.circle.fill"
@@ -159,6 +173,16 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         let convItem = NSMenuItem(title: convTitle, action: #selector(handleToggleConversation), keyEquivalent: "")
         convItem.target = self
         menu.addItem(convItem)
+
+        let skydiveTitle: String
+        if skydive.isActive {
+            skydiveTitle = "Stop Skydive (\(skydive.costStats.formattedBadge))"
+        } else {
+            skydiveTitle = "Start Skydive · \(coordinator.settings.skydiveMode.shortBadge) (Screen + Voice)"
+        }
+        let skydiveItem = NSMenuItem(title: skydiveTitle, action: #selector(handleToggleSkydive), keyEquivalent: "")
+        skydiveItem.target = self
+        menu.addItem(skydiveItem)
 
         if coordinator.isConversationActive {
             let isPaused: Bool
@@ -289,6 +313,10 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleConversation() {
         coordinator.toggleConversationMode()
+    }
+
+    @objc private func handleToggleSkydive() {
+        skydive.toggleSession(discoveredLiveModels: coordinator.geminiLiveModels)
     }
 
     @objc private func handlePauseResumeConversation() {
