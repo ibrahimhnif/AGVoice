@@ -149,11 +149,12 @@ public enum SkydiveProtocol {
     private static func skydiveModelPriority(_ id: String) -> Int {
         let lower = id.lowercased()
         var score = 0
-        if lower.contains("live-duplex") { score += 150 }
-        else if lower.contains("gemini-live-1") { score += 130 }
-        else if lower.contains("gemini-4-live") { score += 120 }
+        // gemini-live-1 is GA, supports BidiGenerateContent + strong tool calling, and avoids duplex silence billing.
+        if lower == "gemini-live-1" || lower.contains("gemini-live-1") { score += 150 }
+        else if lower.contains("gemini-4-live") { score += 130 }
         else if lower.contains("3.8-live") { score += 110 }
-        else if lower.contains("native-audio") { score += 80 }
+        else if lower.contains("native-audio") { score += 90 }
+        else if lower.contains("live-duplex") { score += 60 }
         if lower.contains("translate") || lower.contains("transcribe") { score -= 100 }
         return score
     }
