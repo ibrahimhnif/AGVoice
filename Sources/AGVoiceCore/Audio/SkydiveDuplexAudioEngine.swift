@@ -1,17 +1,17 @@
 import AVFoundation
 import Foundation
 
-/// Unified single-engine duplex audio pipeline for Skydive mode:
-/// - Enables macOS hardware Voice Processing IO (Apple Acoustic Echo Cancellation + noise suppression)
-///   when supported by the active audio device.
-/// - Captures microphone input resampled to 16 kHz signed 16-bit mono PCM (100ms chunks).
-/// - Plays Gemini Live 24 kHz signed 16-bit mono PCM output on the same AVAudioEngine.
-/// - Tracks playback active state and playback tail timestamp for Speaker Echo Guard gating.
+/// Resilient duplex audio pipeline for Skydive mode with 3-tier automatic fallback:
+/// 1. Single AVAudioEngine with macOS Hardware Voice Processing IO (AEC + AGC) — ideal for shared mic/speaker hardware.
+/// 2. Single AVAudioEngine without Voice Processing — handles devices rejecting VoiceProcessingIO (-10875).
+/// 3. Split input + output AVAudioEngines — 100% immune to separate USB mic + HDMI/external speaker clock mismatches on Mac mini.
+/// Always tracks playback active state + post-playback tail for Speaker Echo Guard gating.
 public final class SkydiveDuplexAudioEngine {
     public var onPCMChunk: ((Data) -> Void)?
     public var onAudioLevel: ((Float) -> Void)?
 
-    private var engine: AVAudioEngine?
+    private var inputEngine: AVAudioEngine?
+    private var outputEngine: AVAudioEngine?
     private var playerNode: AVAudioPlayerNode?
     private var converter: AVAudioConverter?
     private var targetInputFormat: AVAudioFormat?
@@ -26,7 +26,7 @@ public final class SkydiveDuplexAudioEngine {
     private var _voiceProcessingActive: Bool = false
 
     public var isRunning: Bool {
-        engine?.isRunning == true
+        inputEngine?.isRunning == true
     }
 
     public var voiceProcessingActive: Bool {
@@ -67,28 +67,93 @@ public final class SkydiveDuplexAudioEngine {
     public func start(enableVoiceProcessingAEC: Bool = true) throws {
         stop()
 
-        let audioEngine = AVAudioEngine()
-        let inputNode = audioEngine.inputNode
-        let player = AVAudioPlayerNode()
-
-        // Enable macOS Hardware Voice Processing IO (AEC + AGC) BEFORE reading inputNode format.
-        var vpEnabled = false
+        // Tier 1: Unified engine with Apple Hardware Voice Processing AEC
         if enableVoiceProcessingAEC {
-            do {
-                try inputNode.setVoiceProcessingEnabled(true)
-                inputNode.isVoiceProcessingBypassed = false
-                inputNode.isVoiceProcessingAGCEnabled = true
-                vpEnabled = true
-            } catch {
-                // Gracefully fall back if a virtual/aggregate device doesn't support Voice Processing IO.
-                vpEnabled = false
+            if (try? startUnifiedEngine(useVoiceProcessing: true)) != nil {
+                return
             }
+            stop()
         }
 
-        audioEngine.attach(player)
-        audioEngine.connect(player, to: audioEngine.mainMixerNode, format: playbackFormat)
+        // Tier 2: Unified engine without Voice Processing (avoids CoreAudio -10875 on separate mic/speaker)
+        if (try? startUnifiedEngine(useVoiceProcessing: false)) != nil {
+            return
+        }
+        stop()
+
+        // Tier 3: Split input + output engines (bulletproof for mismatched USB mic + monitor/HDMI speakers on Mac mini)
+        try startSplitEngines()
+    }
+
+    private func startUnifiedEngine(useVoiceProcessing: Bool) throws {
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let player = AVAudioPlayerNode()
+
+        if useVoiceProcessing {
+            try inputNode.setVoiceProcessingEnabled(true)
+            inputNode.isVoiceProcessingBypassed = false
+            inputNode.isVoiceProcessingAGCEnabled = true
+        }
+
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
 
         let inputFormat = inputNode.outputFormat(forBus: 0)
+        try configureInputPipeline(on: inputNode, inputFormat: inputFormat, voiceProcessing: useVoiceProcessing)
+
+        engine.prepare()
+        do {
+            try engine.start()
+            player.play()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw AudioRecorderError.failedToStart(error.localizedDescription)
+        }
+
+        self.inputEngine = engine
+        self.outputEngine = engine
+        self.playerNode = player
+    }
+
+    private func startSplitEngines() throws {
+        let inEngine = AVAudioEngine()
+        let inputNode = inEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        try configureInputPipeline(on: inputNode, inputFormat: inputFormat, voiceProcessing: false)
+
+        inEngine.prepare()
+        do {
+            try inEngine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            throw AudioRecorderError.failedToStart(error.localizedDescription)
+        }
+
+        let outEngine = AVAudioEngine()
+        let player = AVAudioPlayerNode()
+        outEngine.attach(player)
+        outEngine.connect(player, to: outEngine.mainMixerNode, format: playbackFormat)
+        outEngine.prepare()
+        do {
+            try outEngine.start()
+            player.play()
+        } catch {
+            inEngine.inputNode.removeTap(onBus: 0)
+            inEngine.stop()
+            throw AudioRecorderError.failedToStart(error.localizedDescription)
+        }
+
+        self.inputEngine = inEngine
+        self.outputEngine = outEngine
+        self.playerNode = player
+    }
+
+    private func configureInputPipeline(
+        on inputNode: AVAudioInputNode,
+        inputFormat: AVAudioFormat,
+        voiceProcessing: Bool
+    ) throws {
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
             throw AudioRecorderError.failedToStart("No valid microphone input format available.")
         }
@@ -110,36 +175,21 @@ public final class SkydiveDuplexAudioEngine {
         self.pendingPCM.removeAll(keepingCapacity: true)
         self.scheduledBuffers = 0
         self._lastPlaybackEndedAt = .distantPast
-        self._voiceProcessingActive = vpEnabled
+        self._voiceProcessingActive = voiceProcessing
         self.lastLevelEmitTime = 0
         lock.unlock()
 
         self.converter = audioConverter
         self.targetInputFormat = desired16k
-        self.playerNode = player
 
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
             self?.processInputBuffer(buffer)
         }
-
-        audioEngine.prepare()
-        do {
-            try audioEngine.start()
-            player.play()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            self.converter = nil
-            self.targetInputFormat = nil
-            self.playerNode = nil
-            throw AudioRecorderError.failedToStart(error.localizedDescription)
-        }
-
-        self.engine = audioEngine
     }
 
     public func enqueuePCM24k(_ pcm16Data: Data) {
         let frameCount = pcm16Data.count / 2
-        guard frameCount > 0, let player = playerNode, engine?.isRunning == true else { return }
+        guard frameCount > 0, let player = playerNode, outputEngine?.isRunning == true else { return }
 
         guard let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(frameCount)),
               let floatChannel = buffer.floatChannelData?[0] else {
@@ -182,18 +232,23 @@ public final class SkydiveDuplexAudioEngine {
 
         guard let player = playerNode else { return }
         player.stop()
-        if engine?.isRunning == true {
+        if outputEngine?.isRunning == true {
             player.play()
         }
     }
 
     public func stop() {
-        if let audioEngine = engine {
-            audioEngine.inputNode.removeTap(onBus: 0)
-            playerNode?.stop()
-            audioEngine.stop()
+        if let inEngine = inputEngine {
+            inEngine.inputNode.removeTap(onBus: 0)
+            inEngine.stop()
         }
-        engine = nil
+        playerNode?.stop()
+        if let outEngine = outputEngine, outEngine !== inputEngine {
+            outEngine.stop()
+        }
+
+        inputEngine = nil
+        outputEngine = nil
         playerNode = nil
         converter = nil
         targetInputFormat = nil
