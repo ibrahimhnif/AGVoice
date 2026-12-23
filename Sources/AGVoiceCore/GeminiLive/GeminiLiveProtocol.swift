@@ -12,10 +12,19 @@ public enum GeminiLiveEvent: Equatable, Sendable {
 public struct GeminiDiscoveredModels: Equatable, Sendable {
     public let liveModels: [ACPModelInfo]
     public let cleanupModels: [ACPModelInfo]
+    public let nativeAudioModels: [ACPModelInfo]
+    public let ttsModels: [ACPModelInfo]
 
-    public init(liveModels: [ACPModelInfo], cleanupModels: [ACPModelInfo]) {
+    public init(
+        liveModels: [ACPModelInfo],
+        cleanupModels: [ACPModelInfo],
+        nativeAudioModels: [ACPModelInfo] = [],
+        ttsModels: [ACPModelInfo] = []
+    ) {
         self.liveModels = liveModels
         self.cleanupModels = cleanupModels
+        self.nativeAudioModels = nativeAudioModels
+        self.ttsModels = ttsModels
     }
 }
 
@@ -200,18 +209,27 @@ public enum GeminiLiveProtocol {
 
         var live: [ACPModelInfo] = []
         var cleanup: [ACPModelInfo] = []
+        var nativeAudio: [ACPModelInfo] = []
+        var tts: [ACPModelInfo] = []
 
         for m in models {
             guard let rawName = m["name"] as? String else { continue }
             let modelId = stripModelsPrefix(rawName)
             let displayName = (m["displayName"] as? String) ?? modelId
             let methods = Set(m["supportedGenerationMethods"] as? [String] ?? [])
+            let lower = modelId.lowercased()
 
             if methods.contains("bidiGenerateContent") {
-                live.append(ACPModelInfo(modelId: modelId, name: "\(displayName) (\(modelId))"))
+                let info = ACPModelInfo(modelId: modelId, name: "\(displayName) (\(modelId))")
+                live.append(info)
+                if !lower.contains("transcribe") && !lower.contains("translate") {
+                    nativeAudio.append(info)
+                }
             }
             if methods.contains("generateContent") {
-                let lower = modelId.lowercased()
+                if lower.hasPrefix("gemini-") && lower.contains("tts") {
+                    tts.append(ACPModelInfo(modelId: modelId, name: "\(displayName) (\(modelId))"))
+                }
                 let isGeminiTextAudioModel = lower.hasPrefix("gemini-")
                     && !lower.contains("tts")
                     && !lower.contains("image")
@@ -234,8 +252,44 @@ public enum GeminiLiveProtocol {
         cleanup.sort { lhs, rhs in
             cleanupPriorityScore(lhs.modelId) > cleanupPriorityScore(rhs.modelId)
         }
+        nativeAudio.sort { lhs, rhs in
+            nativeAudioPriorityScore(lhs.modelId) > nativeAudioPriorityScore(rhs.modelId)
+        }
+        tts.sort { lhs, rhs in
+            ttsPriorityScore(lhs.modelId) > ttsPriorityScore(rhs.modelId)
+        }
 
-        return GeminiDiscoveredModels(liveModels: live, cleanupModels: cleanup)
+        return GeminiDiscoveredModels(
+            liveModels: live,
+            cleanupModels: cleanup,
+            nativeAudioModels: nativeAudio,
+            ttsModels: tts
+        )
+    }
+
+    private static func nativeAudioPriorityScore(_ id: String) -> Int {
+        let lower = id.lowercased()
+        var score = 0
+        if lower.contains("native-audio") { score += 100 }
+        if lower.contains("gemini-4") { score += 50 }
+        else if lower.contains("gemini-3") { score += 40 }
+        else if lower.contains("gemini-2.5") { score += 30 }
+        else if lower.contains("gemini-2.0") { score += 20 }
+        if lower.contains("flash") { score += 20 }
+        if lower.contains("12-2025") || lower.contains("2026") { score += 15 }
+        return score
+    }
+
+    private static func ttsPriorityScore(_ id: String) -> Int {
+        let lower = id.lowercased()
+        var score = 0
+        if lower.contains("flash-lite") { score += 90 }
+        else if lower.contains("flash") { score += 100 }
+        if lower.contains("gemini-4") { score += 50 }
+        else if lower.contains("gemini-3") { score += 40 }
+        else if lower.contains("gemini-2.5") { score += 30 }
+        if lower.contains("pro") { score -= 10 }
+        return score
     }
 
     private static func livePriorityScore(_ id: String) -> Int {

@@ -54,6 +54,27 @@ public final class TextInjector {
         pasteboard.setString(text, forType: .string)
     }
 
+    /// Synthesizes a global macOS keyboard shortcut (requires Accessibility permission).
+    @MainActor
+    @discardableResult
+    public func sendShortcut(_ shortcut: HotkeyShortcut) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let source = CGEventSource(stateID: .combinedSessionState)
+        let keyCode = CGKeyCode(shortcut.keyCode)
+        let flags = shortcut.modifiers
+
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
+            return false
+        }
+
+        keyDown.flags = flags
+        keyUp.flags = flags
+        keyDown.post(tap: .cgAnnotatedSessionEventTap)
+        keyUp.post(tap: .cgAnnotatedSessionEventTap)
+        return true
+    }
+
     private func captureSnapshot(from pasteboard: NSPasteboard) -> PasteboardSnapshot? {
         guard let items = pasteboard.pasteboardItems, !items.isEmpty else {
             return nil

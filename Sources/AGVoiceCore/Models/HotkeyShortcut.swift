@@ -229,6 +229,10 @@ public struct HotkeyShortcut: Codable, Equatable, Sendable {
         case 118: return "F4"
         case 120: return "F2"
         case 122: return "F1"
+        case 123: return "←"
+        case 124: return "→"
+        case 125: return "↓"
+        case 126: return "↑"
         default: return "Key(\(keyCode))"
         }
     }

@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""
+agvoice-debug — Real-time terminal monitor & logger for AGVoice Remote BLE audio & Pin Box VAD.
+
+Usage:
+  agvoice-debug                # Live 10 Hz VU meter + VAD thresholds + BLE stream diagnostics
+  agvoice-debug --log 10       # Record 10 seconds of timestamped samples (pasteable for tuning!)
+  agvoice-debug --once         # Print single raw JSON snapshot from /debug
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+
+def fetch_debug(port: int) -> dict:
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}/debug", timeout=2.0) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def db_to_bar(db: float, trig_db: float, rel_db: float, floor_db: float, width: int = 44) -> str:
+    lo, hi = -70.0, -5.0
+
+    def pos(v: float) -> int:
+        frac = max(0.0, min(1.0, (v - lo) / (hi - lo)))
+        return min(width - 1, int(frac * width))
+
+    lvl = pos(db)
+    p_floor = pos(floor_db)
+    p_rel = pos(rel_db)
+    p_trig = pos(trig_db)
+
+    chars = ["." for _ in range(width)]
+    for i in range(lvl + 1):
+        chars[i] = "#"
+    chars[p_floor] = "F"
+    chars[p_rel] = "R"
+    chars[p_trig] = "T"
+    return "[" + "".join(chars) + "]"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Live debugger for AGVoice Remote BLE & VAD")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("AGVOICE_HOOK_PORT", "17420")))
+    parser.add_argument("--interval", type=float, default=0.12, help="Poll interval in seconds (default 0.12)")
+    parser.add_argument("--log", type=float, default=0.0, help="Log mode for N seconds (plain lines, no ANSI clear)")
+    parser.add_argument("--once", action="store_true", help="Print one raw JSON snapshot and exit")
+    args = parser.parse_args()
+
+    try:
+        if args.once:
+            print(json.dumps(fetch_debug(args.port), indent=2))
+            return 0
+
+        if args.log > 0:
+            t0 = time.monotonic()
+            print(f"# Logging AGVoice Remote & VAD for {args.log:.1f}s (port {args.port})...")
+            print("t(s)   state          vad        avg_dB  floor  trig   rel    ble_fps  age_ms  sil(s)  spk(s)  rmic  stream")
+            prev_frames = None
+            prev_t = t0
+            while True:
+                now = time.monotonic()
+                elapsed = now - t0
+                if elapsed > args.log:
+                    break
+                d = fetch_debug(args.port)
+                v = d["vad"]
+                frames = d["ble_audio_frames"]
+                fps = 0.0 if prev_frames is None else (frames - prev_frames) / max(0.001, now - prev_t)
+                prev_frames, prev_t = frames, now
+                avg = v["avg_db"] if v["running"] else d["ble_last_avg_db"]
+                vad_st = "SPEAKING" if v["speaking"] else ("CALIB" if v["calibrating"] else ("IDLE" if v["running"] else "OFF"))
+                print(
+                    f"{elapsed:5.2f}  {d['conversation_state']:<13}  {vad_st:<9}  "
+                    f"{avg:6.1f}  {v['noise_floor_db']:5.1f}  {v['speech_thresh_db']:5.1f}  {v['release_thresh_db']:5.1f}  "
+                    f"{fps:7.1f}  {d['ble_last_frame_ms_ago']:6d}  {v['silence_elapsed_s']:6.2f}  {v['speech_elapsed_s']:6.2f}  "
+                    f"{'Y' if d['conversation_using_remote_mic'] else 'N':<4}  {'ON' if d['ble_mic_streaming'] else 'OFF'}"
+                )
+                sys.stdout.flush()
+                time.sleep(args.interval)
+            return 0
+
+        # Live interactive dashboard
+        prev_frames = None
+        prev_t = time.monotonic()
+        while True:
+            now = time.monotonic()
+            d = fetch_debug(args.port)
+            v = d["vad"]
+            frames = d["ble_audio_frames"]
+            fps = 0.0 if prev_frames is None else (frames - prev_frames) / max(0.001, now - prev_t)
+            prev_frames, prev_t = frames, now
+
+            avg = v["avg_db"] if v["running"] else d["ble_last_avg_db"]
+            bar = db_to_bar(avg, v["speech_thresh_db"], v["release_thresh_db"], v["noise_floor_db"])
+            vad_st = "SPEAKING" if v["speaking"] else ("CALIBRATING" if v["calibrating"] else ("IDLE" if v["running"] else "OFF"))
+
+            sys.stdout.write("\033[2J\033[H")
+            sys.stdout.write("=== AGVoice Remote & VAD Live Debugger (Ctrl+C to exit) ===\n")
+            sys.stdout.write(f"  BLE Remote : {'CONNECTED' if d['remote_connected'] else 'DISCONNECTED'} | Stream: {'ON' if d['ble_mic_streaming'] else 'OFF'} | FPS: {fps:4.1f}/s | Frame age: {d['ble_last_frame_ms_ago']}ms\n")
+            sys.stdout.write(f"  ESP32 DSP  : Gain {d['mic_gain']:.1f}x | NR: {d['noise_reduction']} | Vol: {d['speaker_volume']}% | PTT: {d['ptt_mode']} | Telem RMS: {d['telem_mic_rms']}\n")
+            sys.stdout.write(f"  Pin Box    : state={d['conversation_state']} | src={d['conversation_mic_source']} | usingRemoteMic={d['conversation_using_remote_mic']}\n")
+            sys.stdout.write(f"  VAD State  : {vad_st:<11} | Speech: {v['speech_elapsed_s']:4.2f}s | Silence: {v['silence_elapsed_s']:4.2f}s | Frames: {v['vad_frames']}\n")
+            sys.stdout.write(f"  Levels dB  : avg={avg:6.1f} | Floor(F)={v['noise_floor_db']:5.1f} | Rel(R)={v['release_thresh_db']:5.1f} | Trig(T)={v['speech_thresh_db']:5.1f}\n")
+            sys.stdout.write(f"  VU Meter   : {bar}\n")
+            sys.stdout.write(f"  Last Event : {d['last_button_event']}\n")
+            sys.stdout.flush()
+            time.sleep(args.interval)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+        return 0
+    except urllib.error.URLError as e:
+        sys.stderr.write(f"agvoice-debug: cannot reach AGVoice at http://127.0.0.1:{args.port}/debug ({e})\n")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

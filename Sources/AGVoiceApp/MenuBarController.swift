@@ -49,6 +49,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.updateIcon() }
             .store(in: &cancellables)
+
+        coordinator.$bleRemoteConnected
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.updateIcon() }
+            .store(in: &cancellables)
     }
 
     private func updateIcon() {
@@ -138,6 +143,66 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         let statusEntry = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         statusEntry.isEnabled = false
         menu.addItem(statusEntry)
+
+        // 1b. BLE Remote Hardware Status & Submenu
+        let remoteTitle: String
+        if coordinator.bleRemoteConnected {
+            if let pct = coordinator.bleRemoteBattery {
+                remoteTitle = "● Remote · \(coordinator.bleRemote.deviceName ?? "AGVoice-Remote") (\(pct)%)"
+            } else {
+                remoteTitle = "● Remote · \(coordinator.bleRemote.deviceName ?? "AGVoice-Remote")"
+            }
+        } else {
+            remoteTitle = "○ Remote · \(coordinator.bleRemoteStatus)"
+        }
+        let remoteMenuItem = NSMenuItem(title: remoteTitle, action: nil, keyEquivalent: "")
+        let remoteSubmenu = NSMenu()
+
+        let enableRemoteItem = NSMenuItem(
+            title: "Auto-Connect AGVoice Remote (BLE)",
+            action: #selector(handleToggleBLERemote),
+            keyEquivalent: ""
+        )
+        enableRemoteItem.target = self
+        enableRemoteItem.state = coordinator.settings.bleRemoteEnabled ? .on : .off
+        remoteSubmenu.addItem(enableRemoteItem)
+
+        let reconnectItem = NSMenuItem(
+            title: "Reconnect Remote",
+            action: #selector(handleReconnectBLERemote),
+            keyEquivalent: ""
+        )
+        reconnectItem.target = self
+        remoteSubmenu.addItem(reconnectItem)
+
+        let testChimeItem = NSMenuItem(
+            title: "Test Remote Chime",
+            action: #selector(handleTestBLERemoteChime),
+            keyEquivalent: ""
+        )
+        testChimeItem.target = self
+        testChimeItem.isEnabled = coordinator.bleRemoteConnected
+        remoteSubmenu.addItem(testChimeItem)
+
+        remoteSubmenu.addItem(.separator())
+
+        let configRemoteItem = NSMenuItem(
+            title: "Configure Remote & TTS Hook…",
+            action: #selector(handleOpenRemoteSettings),
+            keyEquivalent: ""
+        )
+        configRemoteItem.target = self
+        remoteSubmenu.addItem(configRemoteItem)
+
+        if coordinator.bleRemoteConnected, let telem = coordinator.bleRemoteTelemetry {
+            let infoStr = String(format: "Gain %.1fx · Vol %d%% · PTT %@", telem.micGain, telem.speakerVolume, telem.pttMode.apiName)
+            let infoItem = NSMenuItem(title: infoStr, action: nil, keyEquivalent: "")
+            infoItem.isEnabled = false
+            remoteSubmenu.addItem(infoItem)
+        }
+
+        remoteMenuItem.submenu = remoteSubmenu
+        menu.addItem(remoteMenuItem)
 
         // 2. Manual Start / Stop Dictation & Hands-Free Conversation Mode
         let actionTitle = coordinator.isRecording
@@ -285,6 +350,22 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleToggleDictation() {
         coordinator.toggleManualRecording()
+    }
+
+    @objc private func handleToggleBLERemote() {
+        coordinator.settings.bleRemoteEnabled.toggle()
+    }
+
+    @objc private func handleReconnectBLERemote() {
+        coordinator.reconnectBLERemote()
+    }
+
+    @objc private func handleTestBLERemoteChime() {
+        coordinator.testBLERemoteChime()
+    }
+
+    @objc private func handleOpenRemoteSettings() {
+        onOpenSettings(.remote)
     }
 
     @objc private func handleToggleConversation() {

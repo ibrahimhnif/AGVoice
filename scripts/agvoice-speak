@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""
+agvoice-speak — Send TTS speech or chimes to AGVoice Remote (ESP32-S3 earphone)
+via AGVoice.app's local loopback Hook API (http://127.0.0.1:17420).
+
+Examples:
+  agvoice-speak "Kerjaan udah selesai, semua test hijau."
+  agvoice-speak --voice Damayanti "Deploy ke production berhasil."
+  echo "Build selesai" | agvoice-speak
+  agvoice-speak --from-hook < hook_payload.json
+  agvoice-speak --status
+  agvoice-speak --stop
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+
+def clean_for_speech(text: str, max_chars: int = 320) -> str:
+    # Strip fenced code blocks and inline markdown for natural spoken output
+    text = re.sub(r"```[\s\S]*?```", " ", text)
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"[#*_~>|]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > max_chars:
+        cut = text[:max_chars]
+        last_punct = max(cut.rfind("."), cut.rfind("!"), cut.rfind("?"), cut.rfind(","))
+        text = (cut[: last_punct + 1] if last_punct > max_chars // 2 else cut).strip()
+    return text
+
+
+def extract_hook_text(raw: str, default_text: str) -> str:
+    raw = raw.strip()
+    if not raw:
+        return default_text
+    try:
+        payload = json.loads(raw)
+        if isinstance(payload, dict):
+            for key in (
+                "summary",
+                "text",
+                "message",
+                "last_assistant_message",
+                "assistant_message",
+                "response",
+                "reason",
+            ):
+                val = payload.get(key)
+                if isinstance(val, str) and val.strip():
+                    return clean_for_speech(val)
+            # Some hooks include nested tool/event info
+            event = payload.get("hook_event_name") or payload.get("event")
+            if isinstance(event, str) and event.strip():
+                return f"Agent event: {event.strip()}"
+            return default_text
+    except json.JSONDecodeError:
+        pass
+    return clean_for_speech(raw) or default_text
+
+
+def request_json(url: str, method: str = "GET", payload=None, timeout: float = 10.0):
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Speak text via AGVoice Remote speaker")
+    parser.add_argument("text", nargs="*", help="Text to speak (or pipe via stdin)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("AGVOICE_HOOK_PORT", "17420")))
+    parser.add_argument("--engine", default=os.environ.get("AGVOICE_TTS_ENGINE", ""), help="Override TTS engine: gemini_live, gemini_tts, macos")
+    parser.add_argument("--voice", default=os.environ.get("AGVOICE_TTS_VOICE", ""), help="Voice name (e.g. Kore, Puck, Aoede for Gemini; Damayanti for macOS)")
+    parser.add_argument("--rate", type=int, default=0, help="Speech speed in wpm (120..280)")
+    parser.add_argument("--no-chime", action="store_true", help="Skip alert chime before speaking")
+    parser.add_argument("--no-interrupt", action="store_true", help="Do not interrupt currently playing speech")
+    parser.add_argument("--no-fallback", action="store_true", help="Skip speaking if BLE remote is disconnected")
+    parser.add_argument("--wait", action="store_true", help="Block until speech finishes streaming")
+    parser.add_argument("--from-hook", action="store_true", help="Parse AI agent JSON hook payload from stdin")
+    parser.add_argument("--default", default="Kerjaan sudah selesai.", help="Fallback message for --from-hook")
+    parser.add_argument("--status", action="store_true", help="Print AGVoice Remote status JSON")
+    parser.add_argument("--stop", action="store_true", help="Stop active speech on AGVoice Remote")
+    parser.add_argument("--chime", default="", help="Play a chime only (start/stop/sent/cancel/error/connected)")
+    args = parser.parse_args()
+
+    base = f"http://127.0.0.1:{args.port}"
+
+    try:
+        if args.status:
+            print(json.dumps(request_json(f"{base}/status"), indent=2))
+            return 0
+        if args.stop:
+            print(json.dumps(request_json(f"{base}/stop", method="POST", payload={})))
+            return 0
+        if args.chime:
+            print(json.dumps(request_json(f"{base}/chime", method="POST", payload={"chime": args.chime})))
+            return 0
+
+        if args.from_hook:
+            stdin_data = sys.stdin.read() if not sys.stdin.isatty() else ""
+            spoken = extract_hook_text(stdin_data, args.default)
+        elif args.text:
+            spoken = clean_for_speech(" ".join(args.text), max_chars=800)
+        elif not sys.stdin.isatty():
+            spoken = clean_for_speech(sys.stdin.read(), max_chars=800)
+        else:
+            parser.print_help()
+            return 1
+
+        body = {
+            "text": spoken,
+            "chime": not args.no_chime,
+            "interrupt": not args.no_interrupt,
+            "wait": args.wait,
+        }
+        if args.engine:
+            body["engine"] = args.engine
+        if args.voice:
+            body["voice"] = args.voice
+        if args.rate > 0:
+            body["rate"] = args.rate
+        if args.no_fallback:
+            body["fallback_mac"] = False
+
+        res = request_json(
+            f"{base}/speak",
+            method="POST",
+            payload=body,
+            timeout=60.0 if args.wait else 10.0,
+        )
+        print(json.dumps(res))
+        return 0 if res.get("ok") else 1
+    except urllib.error.URLError as e:
+        sys.stderr.write(f"agvoice-speak: cannot reach AGVoice at {base} ({e})\n")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
